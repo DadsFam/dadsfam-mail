@@ -1,0 +1,29 @@
+# Maintainer: DadsFam
+pkgname=dadsfam-mail
+pkgver=1.6.0
+pkgrel=1
+pkgdesc="All your mailboxes in one place: a fast, private email app"
+arch=('any')
+url="https://github.com/DadsFam/dadsfam-mail"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita' 'webkitgtk-6.0' 'libsecret' 'hicolor-icon-theme')
+optdepends=('gnome-keyring: keeps your mailbox passwords safe on XFCE and other desktops'
+            'kwallet: keeps your mailbox passwords safe on KDE Plasma'
+            'hunspell-en_gb: English spell check (UK and South African spelling)'
+            'hunspell-en_us: English spell check (US spelling)')
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
+sha256sums=('7cf8785618fa5820553a093cd91b133a923b473f0bc41a850e96651a15716c88')
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -d "$pkgdir/usr/share/dadsfam-mail"
+  cp -r dadsfam_mail "$pkgdir/usr/share/dadsfam-mail/"
+  find "$pkgdir/usr/share/dadsfam-mail" -name '__pycache__' -prune -exec rm -rf {} +
+  sed "s|@APPDIR@|/usr/share/dadsfam-mail|" data/dadsfam-mail > dadsfam-mail.launcher
+  install -Dm755 dadsfam-mail.launcher "$pkgdir/usr/bin/dadsfam-mail"
+  install -Dm644 data/za.co.dadsfam.Mail.desktop "$pkgdir/usr/share/applications/za.co.dadsfam.Mail.desktop"
+  install -Dm644 dadsfam_mail/resources/za.co.dadsfam.Mail.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/za.co.dadsfam.Mail.svg"
+  install -Dm644 data/za.co.dadsfam.Mail.metainfo.xml "$pkgdir/usr/share/metainfo/za.co.dadsfam.Mail.metainfo.xml"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

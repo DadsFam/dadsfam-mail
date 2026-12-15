@@ -11,8 +11,12 @@ from .ui_util import css_color_class, esc, open_uri
 
 class Preferences(Adw.PreferencesDialog):
     def __init__(self, app):
-        super().__init__(title="Preferences")
+        super().__init__(title="Settings")
         self.app = app
+        # Big and searchable: every page name shows across the top, and the search button finds
+        # any setting by a word, so nobody has to scroll around hunting for it.
+        self.set_search_enabled(True)
+        self.add_css_class("dfm-settings")
         cfg = app.config
         # The main window tells an open Preferences whenever mailboxes change (add, edit, remove,
         # switch on/off), wherever the change came from, so its lists never go stale.
@@ -78,7 +82,7 @@ class Preferences(Adw.PreferencesDialog):
 
         # spam and DadsFam Shield
         from .shield_prefs import build_spam_page
-        self.spam_page = self._lazy("Spam and Shield", "dfm-spam-symbolic", lambda p: build_spam_page(self, p))
+        self.spam_page = self._lazy("Spam", "dfm-spam-symbolic", lambda p: build_spam_page(self, p))
 
         # sign-in apps
         self.signin_page = self._lazy("Sign-in apps", "dialog-password-symbolic",
@@ -127,6 +131,18 @@ class Preferences(Adw.PreferencesDialog):
             btn.set_label("Checking…")
             win.updates.check_now(done=done)
         btn.connect("clicked", check)
+
+    def present(self, parent=None):
+        """Open nearly as big as the main window, so the page names sit along the top with words
+        and most settings fit without scrolling."""
+        w = h = 0
+        if parent is not None:
+            w, h = parent.get_width(), parent.get_height()
+        if w < 200 or h < 200:
+            w, h = 1200, 900
+        self.set_content_width(int(max(640, min(1200, w * 0.94))))
+        self.set_content_height(int(max(520, min(900, h * 0.92))))
+        return Adw.PreferencesDialog.present(self, parent)
 
     # pages made when first needed
     def _lazy(self, title, icon, build):

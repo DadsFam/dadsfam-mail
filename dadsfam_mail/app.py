@@ -385,7 +385,7 @@ class MailApp(Adw.Application):
                 ("S", "Star"), ("J / K", "Next / previous message"), ("Ctrl+Enter", "Send (while writing)"),
                 ("Ctrl + / Ctrl −", "Bigger / smaller text (or Ctrl and the mouse wheel)"),
                 ("Ctrl+0", "Normal text size"),
-                ("Ctrl+,", "Preferences"), ("Ctrl+Q", "Quit")]
+                ("Ctrl+,", "Settings"), ("Ctrl+Q", "Quit")]
         dlg = Adw.Dialog(title="Keyboard shortcuts", content_width=420, content_height=560)
         tv = Adw.ToolbarView()
         tv.add_top_bar(Adw.HeaderBar())

@@ -43,9 +43,16 @@ class Reader(Gtk.Box):
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         self.append(self.stack)
 
-        empty = Adw.StatusPage(icon_name="za.co.dadsfam.Mail", title="No message open",
-                               description="Pick a message on the left to read it here.")
-        empty.add_css_class("compact")
+        from .logo import AnimatedLogo
+        empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER,
+                        halign=Gtk.Align.CENTER, margin_start=24, margin_end=24)
+        empty.add_css_class("empty-reader")
+        empty.append(AnimatedLogo(size=104, margin_bottom=14))
+        for text, css in (("No message open", ("title-1",)),
+                          ("Pick a message on the left to read it here.", ("dim-label", "empty-hint"))):
+            lab = label(text, css=css, xalign=0.5, wrap=True)
+            lab.set_justify(Gtk.Justification.CENTER)
+            empty.append(lab)
         self.stack.add_named(empty, "empty")
 
         loading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER,

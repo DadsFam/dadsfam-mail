@@ -296,3 +296,68 @@ textview.native-editor text selection, textview.html-view text selection { backg
 .light-avatar.avatar-c12 { background-color: #1c71d8; }
 .light-avatar.avatar-c13 { background-color: #26a269; }
 .light-avatar.avatar-c14 { background-color: #b03fd6; }
+
+/* 1.6.0: the big main menu */
+popover.main-menu > contents { padding: 10px; border-radius: 18px; }
+.menu-head { font-size: 0.8em; font-weight: 800; letter-spacing: 0.06em; opacity: 0.6; margin: 6px 10px 4px; }
+.menu-row { padding: 8px 10px; border-radius: 12px; min-height: 44px; transition: background 120ms ease; }
+.menu-row:hover, .menu-row:focus-visible { background: alpha(@df_b, 0.12); }
+.menu-row:active { transform: scale(0.99); }
+.menu-tile { min-width: 36px; min-height: 36px; border-radius: 11px; color: white; }
+.menu-tile image { color: white; -gtk-icon-size: 18px; }
+.tile-blue { background-image: linear-gradient(135deg, #4fa3ff, #2a6fe0); box-shadow: 0 3px 10px alpha(#2a6fe0, 0.35); }
+.tile-purple { background-image: linear-gradient(135deg, #8a6cff, #5a3fe0); box-shadow: 0 3px 10px alpha(#5a3fe0, 0.35); }
+.tile-red { background-image: linear-gradient(135deg, #ff6b6b, #d6283a); box-shadow: 0 3px 10px alpha(#d6283a, 0.35); }
+.tile-gray { background-image: linear-gradient(135deg, #8d99a8, #5b6676); box-shadow: 0 3px 10px alpha(#5b6676, 0.30); }
+.tile-green { background-image: linear-gradient(135deg, #3ed38a, #16a05c); box-shadow: 0 3px 10px alpha(#16a05c, 0.35); }
+.tile-orange { background-image: linear-gradient(135deg, #ffb04a, #e8751a); box-shadow: 0 3px 10px alpha(#e8751a, 0.35); }
+.tile-teal { background-image: linear-gradient(135deg, #3dd6d0, #1a93a8); box-shadow: 0 3px 10px alpha(#1a93a8, 0.35); }
+.tile-pink { background-image: linear-gradient(135deg, #ff7ac6, #c13f9a); box-shadow: 0 3px 10px alpha(#c13f9a, 0.35); }
+.tile-dark { background-image: linear-gradient(135deg, #5d5d66, #2e2e35); }
+.menu-title { font-weight: 700; font-size: 1.05em; }
+.menu-sub { font-size: 0.88em; opacity: 0.65; }
+.menu-keys { font-size: 0.82em; font-weight: 700; opacity: 0.55; padding: 2px 8px; border-radius: 8px;
+  background: alpha(currentColor, 0.07); }
+.menu-quit .menu-title { color: @error_color; }
+.menu-button > button { min-width: 40px; min-height: 40px; border-radius: 12px; }
+.menu-button > button:hover { background: alpha(@df_b, 0.14); color: @df_b; }
+
+/* 1.6.0: above the mail list */
+.list-title { font-weight: 800; font-size: 1.08em; }
+.check-mail-button {
+  background-image: linear-gradient(120deg, @df_a, @df_b 60%, @df_c); color: white; font-weight: 700;
+  border-radius: 12px; padding: 4px 14px; min-height: 34px; box-shadow: 0 3px 12px alpha(@df_b, 0.40);
+}
+.check-mail-button label, .check-mail-button image { color: white; }
+.check-mail-button:hover { box-shadow: 0 5px 18px alpha(@df_c, 0.55); }
+.check-mail-button:disabled { opacity: 0.6; }
+entry.big-search, .big-search {
+  min-height: 42px; border-radius: 14px; font-size: 1.04em; padding-left: 12px;
+  background: alpha(currentColor, 0.06); border: 1px solid alpha(currentColor, 0.08);
+}
+.big-search:focus-within { border-color: alpha(@df_b, 0.6); box-shadow: 0 0 0 3px alpha(@df_b, 0.18); }
+.filter-chips .filter-chip { min-height: 32px; padding: 2px 14px; font-size: 0.95em; }
+.list-tools .ribbon-button { min-height: 32px; padding: 4px 10px; }
+
+/* 1.6.0: picture over word on the reader toolbar */
+.ribbon-button.stacked { padding: 5px 6px; min-width: 52px; min-height: 50px; border-radius: 12px; }
+.ribbon-button.stacked label { font-size: 0.84em; font-weight: 700; }
+.ribbon-button.stacked image { -gtk-icon-size: 20px; }
+menubutton.ribbon-button.stacked > button { padding: 5px 6px; min-width: 52px; min-height: 50px; border-radius: 12px; }
+.ribbon.pictures-only .ribbon-button.stacked,
+.ribbon.pictures-only menubutton.ribbon-button.stacked > button { min-width: 40px; min-height: 40px; padding: 4px 8px; }
+menubutton.ribbon-button.stacked > button label { font-size: 0.84em; font-weight: 700; }
+
+/* 1.6.0: nothing open yet */
+.empty-hint { font-size: 1.05em; }
+
+/* 1.6.0: Settings, bigger and easier to read */
+.dfm-settings row { min-height: 56px; }
+.dfm-settings row .title { font-size: 1.04em; font-weight: 600; }
+.dfm-settings preferencesgroup > box > label.heading { font-size: 1.1em; font-weight: 800; color: @df_b; }
+.dfm-settings viewswitcher button { min-height: 44px; padding: 4px 2px; border-radius: 12px; }
+.dfm-settings viewswitcher button > stack > box.wide { border-spacing: 6px; }
+.dfm-settings viewswitcher button:checked {
+  background-image: linear-gradient(120deg, alpha(@df_a, 0.20), alpha(@df_b, 0.22));
+  color: @df_b;
+}

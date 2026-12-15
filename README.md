@@ -1,3 +1,4 @@
+<p align="center"><img src="assets/logo-animated.svg" alt="DadsFam Mail logo" width="128"></p>
 <p align="center"><img src="assets/banner.png" alt="DadsFam Mail" width="800"></p>
 
 # DadsFam Mail
@@ -10,7 +11,7 @@ Free and open source, with no ads, no tracking and no account of ours to sign up
 - **One inbox for every mailbox**: Gmail, Outlook and Microsoft 365, or any IMAP mailbox (cPanel, Zoho, your own domain).
 - **Rules and blocked senders** that sort your mail for you, and follow you to your other computers through your own mailbox.
 - **Spam and scam checks** on new mail, with Undo.
-- **Big, clearly labelled buttons**: made to be easy for everyone, not just computer people.
+- **Big, clearly labelled buttons and a simple menu**: made to be easy for everyone, not just computer people. Settings has a search, so any setting is a word away.
 - **Save any email** as a PDF or an .eml file (Ctrl+S).
 - **Light and dark looks**, colours, text size and a layout that remembers itself.
 - **One-click updates** on Fedora and Arch-based Linux.
@@ -51,7 +52,7 @@ Before anything is installed, the app makes sure that:
 4. the package itself says it is `dadsfam-mail` at exactly that version.
 
 Your system's own installer (`dnf` or `pacman`) then installs it, behind your system's own password window.
-Nothing about you or your mail is sent. You can switch the daily check off in Preferences > General.
+Nothing about you or your mail is sent. You can switch the daily check off in Settings > General.
 
 ## Your privacy and safety
 

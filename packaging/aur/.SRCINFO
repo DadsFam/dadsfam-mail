@@ -1,0 +1,22 @@
+pkgbase = dadsfam-mail
+	pkgdesc = All your mailboxes in one place: a fast, private email app
+	pkgver = 1.6.0
+	pkgrel = 1
+	url = https://github.com/DadsFam/dadsfam-mail
+	arch = any
+	license = GPL-3.0-or-later
+	depends = python
+	depends = python-gobject
+	depends = gtk4
+	depends = libadwaita
+	depends = webkitgtk-6.0
+	depends = libsecret
+	depends = hicolor-icon-theme
+	optdepends = gnome-keyring: keeps your mailbox passwords safe on XFCE and other desktops
+	optdepends = kwallet: keeps your mailbox passwords safe on KDE Plasma
+	optdepends = hunspell-en_gb: English spell check (UK and South African spelling)
+	optdepends = hunspell-en_us: English spell check (US spelling)
+	source = dadsfam-mail-1.6.0.tar.gz::https://github.com/DadsFam/dadsfam-mail/releases/download/v1.6.0/dadsfam-mail-1.6.0.tar.gz
+	sha256sums = 7cf8785618fa5820553a093cd91b133a923b473f0bc41a850e96651a15716c88
+
+pkgname = dadsfam-mail

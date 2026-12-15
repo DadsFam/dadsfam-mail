@@ -7,7 +7,7 @@ from .msglist import MessageList, parse_drag
 from .reader import Reader
 from .sidebar import FOLDER_NAMES, Sidebar
 from .msgwindow import big_button, ribbon_box
-from .widgets import RibbonRow
+from .widgets import RibbonRow, stack_words
 from .ui_util import esc, label
 
 
@@ -47,20 +47,15 @@ class MainWindow(Adw.ApplicationWindow):
         self.side_tv = side_tv
         side_hb = Adw.HeaderBar(show_end_title_buttons=False)
         brand = Gtk.Box(spacing=8)
-        brand.append(Gtk.Image(icon_name="za.co.dadsfam.Mail", pixel_size=24))
+        from .logo import AnimatedLogo
+        brand.append(AnimatedLogo(size=26, float_px=0, glow=False))
         brand.append(label(APP_NAME, css=("brand-title",)))
         side_hb.set_title_widget(brand)
-        menu = Gio.Menu()
-        menu.append("Add a mailbox", "app.add-account")
-        menu.append("Rules", "win.manage-rules")
-        menu.append("Spam and DadsFam Shield", "win.spam-settings")
-        menu.append("Preferences", "app.preferences")
-        menu.append("What's new", "win.whats-new")
-        menu.append("Keyboard shortcuts", "app.shortcuts")
-        menu.append("About DadsFam Mail", "app.about")
-        menu.append("Quit", "app.quit")
-        mb = Gtk.MenuButton(menu_model=menu, tooltip_text="Rules, spam, preferences and more")
+        mb = Gtk.MenuButton(tooltip_text="Rules, spam, settings and more")
         mb.set_child(Adw.ButtonContent(icon_name="open-menu-symbolic", label="Menu"))
+        mb.add_css_class("menu-button")
+        mb.set_popover(self._main_menu())
+        self.menu_btn = mb
         side_hb.pack_end(mb)
         side_tv.add_top_bar(side_hb)
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -84,7 +79,7 @@ class MainWindow(Adw.ApplicationWindow):
         add_btn.add_css_class("flat")
         add_btn.set_action_name("app.add-account")
         add_box.append(add_btn)
-        set_btn = Gtk.Button(tooltip_text="Preferences")
+        set_btn = Gtk.Button(tooltip_text="Settings")
         set_btn.set_child(Adw.ButtonContent(icon_name="emblem-system-symbolic", label="Settings"))
         set_btn.add_css_class("flat")
         set_btn.set_action_name("app.preferences")
@@ -107,50 +102,46 @@ class MainWindow(Adw.ApplicationWindow):
                                        GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
         list_hb.pack_start(self.side_toggle)
         self.list_title = Adw.WindowTitle(title="All inboxes")
+        self.list_title.add_css_class("list-title")
         list_hb.set_title_widget(self.list_title)
-        list_tv.add_top_bar(list_hb)
-
-        # big buttons for the list
-        lbar = ribbon_box(margin_top=2, margin_bottom=2)
-        lbar.add_css_class("ribbon")
-        self.refresh_btn = big_button("view-refresh-symbolic", "Check mail", "Check for new mail now (F5)")
+        # Check mail sits top right, always in the same place
+        self.refresh_btn = Gtk.Button(tooltip_text="Check for new mail now (F5)", valign=Gtk.Align.CENTER)
+        self.refresh_btn.set_child(Adw.ButtonContent(icon_name="view-refresh-symbolic", label="Check mail",
+                                                     can_shrink=True))
+        self.refresh_btn.add_css_class("check-mail-button")
         self.refresh_btn.set_action_name("app.refresh")
         self.refresh_spin = Gtk.Spinner(margin_start=10, margin_end=10)
         self.refresh_spin.set_visible(False)
         self.refresh_spin.connect("notify::spinning", lambda sp, *_: sp.set_visible(sp.get_spinning()))
-        lbar.append(self.refresh_btn)
-        lbar.append(self.refresh_spin)
-        self.search_toggle = Gtk.ToggleButton(tooltip_text="Search your mail (Ctrl+F)")
-        self.search_toggle.set_child(Adw.ButtonContent(icon_name="system-search-symbolic", label="Search"))
-        self.search_toggle.add_css_class("ribbon-button")
-        lbar.append(self.search_toggle)
-        self.select_btn = big_button("edit-select-all-symbolic", "Select", "Tick several messages (Ctrl+A picks all)")
-        self.select_btn.set_action_name("win.select-all")
-        lbar.append(self.select_btn)
-        self.allread_btn = big_button("mail-read-symbolic", "All read", "Mark everything in this list as read")
-        self.allread_btn.set_action_name("win.mark-all-read")
-        lbar.append(self.allread_btn)
-        list_tv.add_top_bar(lbar)
+        list_hb.pack_end(self.refresh_btn)
+        list_hb.pack_end(self.refresh_spin)
+        list_tv.add_top_bar(list_hb)
 
-        self.search_bar = Gtk.SearchBar()
-        self.search_entry = Gtk.SearchEntry(placeholder_text="Search mail — press Enter to search the server too",
-                                            hexpand=True)
-        self.search_bar.set_child(self.search_entry)
-        self.search_bar.connect_entry(self.search_entry)
-        self.search_toggle.bind_property("active", self.search_bar, "search-mode-enabled",
-                                         GObject.BindingFlags.BIDIRECTIONAL)
+        # a search box that's always there: click and type
+        self.search_entry = Gtk.SearchEntry(placeholder_text="Search your mail", hexpand=True)
+        self.search_entry.set_tooltip_text("Type to search. Press Enter to search the server too (Ctrl+F)")
+        self.search_entry.add_css_class("big-search")
         self.search_entry.connect("search-changed", self._on_search)
         self.search_entry.connect("activate", self._on_search_server)
-        self.search_entry.connect("stop-search", lambda *_: self.search_toggle.set_active(False))
-        self.search_bar.connect("notify::search-mode-enabled", self._search_mode)
-        list_tv.add_top_bar(self.search_bar)
-        chips = Gtk.Box(spacing=6, margin_start=10, margin_end=10, margin_top=4, margin_bottom=6)
-        chips.add_css_class("filter-chips")
+        self.search_entry.connect("stop-search", lambda *_: self._stop_search())
+        # older code and keyboard shortcuts turn searching on and off with this
+        self.search_toggle = Gtk.ToggleButton()
+        self.search_toggle.connect("toggled", self._search_toggled)
+        search_row = Gtk.Box(spacing=6, margin_start=10, margin_end=8, margin_top=6, margin_bottom=2)
+        search_row.append(self.search_entry)
+        list_tv.add_top_bar(search_row)
+
+        # a row of chips: which mail to show
+        tools = Gtk.Box(spacing=6, margin_start=10, margin_end=10, margin_top=4, margin_bottom=6)
+        tools.add_css_class("filter-chips")
+        chips = Gtk.Box(spacing=4, hexpand=True)
         self.filter_buttons = {}
         self.list_filter = self.app.config.get("list_filter") or "all"
         group = None
-        for key_, text in (("all", "All"), ("unread", "Unread"), ("starred", "Starred"), ("attach", "Attachments")):
-            b = Gtk.ToggleButton(label=text)
+        for key_, text, tip in (("all", "All", "Show all mail"), ("unread", "Unread", "Only mail you haven't read"),
+                                ("starred", "Starred", "Only mail you starred"),
+                                ("attach", "Files", "Only mail with attachments")):
+            b = Gtk.ToggleButton(label=text, tooltip_text=tip)
             b.add_css_class("filter-chip")
             if group:
                 b.set_group(group)
@@ -160,9 +151,20 @@ class MainWindow(Adw.ApplicationWindow):
             self.filter_buttons[key_] = b
             chips.append(b)
         self.filter_buttons.get(self.list_filter, self.filter_buttons["all"]).set_active(True)
-        csc = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+        csc = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                 hexpand=True)
         csc.set_child(chips)
-        list_tv.add_top_bar(csc)
+        tools.append(csc)
+        lbar = RibbonRow(spacing=2, valign=Gtk.Align.CENTER)
+        lbar.add_css_class("list-tools")
+        self.select_btn = big_button("edit-select-all-symbolic", "Select", "Tick several messages (Ctrl+A picks all)")
+        self.select_btn.set_action_name("win.select-all")
+        lbar.append(self.select_btn)
+        self.allread_btn = big_button("mail-read-symbolic", "All read", "Mark everything in this list as read")
+        self.allread_btn.set_action_name("win.mark-all-read")
+        lbar.append(self.allread_btn)
+        search_row.append(lbar)       # next to the search box, so the chips get their own row
+        list_tv.add_top_bar(tools)
         self.acct_banner = Adw.Banner(button_label="Fix")
         if hasattr(self.acct_banner, "set_use_markup"):
             self.acct_banner.set_use_markup(True)
@@ -210,9 +212,11 @@ class MainWindow(Adw.ApplicationWindow):
         read_tv.add_top_bar(read_hb)
         self.actions_box = ribbon_box(margin_top=2, margin_bottom=6)
         self.actions_box.add_css_class("ribbon")
+        # in a narrow reading pane, the less-used buttons move into More so the words can stay
+        self.actions_box.WORD_DROP_RANK = 2
 
         def act(icon, text, tip, action, css=None):
-            b = big_button(icon, text, tip, css)
+            b = stack_words(big_button(icon, text, tip, css))
             b.set_action_name(action)
             self.actions_box.append(b)
             return b
@@ -233,6 +237,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.move_btn = Gtk.MenuButton(tooltip_text="Move it to another folder")
         self.move_btn.set_child(Adw.ButtonContent(icon_name="folder-symbolic", label="Move"))
         self.move_btn.add_css_class("ribbon-button")
+        stack_words(self.move_btn)
         # the folder list is read when the menu opens, not on every click in the list
         self._move_for = None
         self.move_btn.set_create_popup_func(self._fill_move_menu)
@@ -252,6 +257,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.rules_btn = Gtk.MenuButton(menu_model=rules_menu, tooltip_text="Sort mail like this automatically")
         self.rules_btn.set_child(Adw.ButtonContent(icon_name="dfm-filter-symbolic", label="Rules"))
         self.rules_btn.add_css_class("ribbon-button")
+        stack_words(self.rules_btn)
         self.actions_box.append(self.rules_btn)
         rank(self.unread_btn, 6); rank(self.star_btn, 5); rank(self.rules_btn, 7)
         more = Gio.Menu()
@@ -266,6 +272,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.more_btn = Gtk.MenuButton(menu_model=more, tooltip_text="More things you can do")
         self.more_btn.set_child(Adw.ButtonContent(icon_name="view-more-symbolic", label="More"))
         self.more_btn.add_css_class("ribbon-button")
+        stack_words(self.more_btn)
         self.actions_box.append(self.more_btn)
         self.actions_box.set_overflow_menu(self.more_btn, overflow)
         read_tv.add_top_bar(self.actions_box)
@@ -309,6 +316,73 @@ class MainWindow(Adw.ApplicationWindow):
         self._reload_pending = False
         self.on_accounts_changed(first=True)
 
+    # the main menu: big rows with a picture, a name and a line saying what each one does
+    MENU = (
+        ("Your mail", (
+            ("list-add-symbolic", "Add a mailbox", "Gmail, Outlook, work mail and more", "app.add-account", "blue", ""),
+            ("dfm-filter-symbolic", "Rules", "Sort your mail into folders by itself", "win.manage-rules", "purple", ""),
+            ("dfm-spam-symbolic", "Spam and DadsFam Shield", "Stop junk mail and scams", "win.spam-settings", "red", ""),
+        )),
+        ("DadsFam Mail", (
+            ("emblem-system-symbolic", "Settings", "Alerts, look, privacy and updates", "app.preferences", "gray", "Ctrl+,"),
+            ("software-update-available-symbolic", "Check for updates", "Get the newest version", "win.check-updates", "green", ""),
+            ("starred-symbolic", "What's new", "See what changed in this version", "win.whats-new", "orange", ""),
+            ("input-keyboard-symbolic", "Keyboard shortcuts", "Quicker ways to do things", "app.shortcuts", "teal", "Ctrl+?"),
+            ("help-about-symbolic", "About DadsFam Mail", "Version, licence and website", "app.about", "pink", ""),
+        )),
+    )
+
+    def _main_menu(self):
+        pop = Gtk.Popover(has_arrow=False)
+        pop.add_css_class("main-menu")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, width_request=340)
+        self.menu_rows = {}
+
+        def row(icon, title, sub, action, color, keys, css=()):
+            b = Gtk.Button(action_name=action, tooltip_text=sub, halign=Gtk.Align.FILL, hexpand=True)
+            b.add_css_class("flat")
+            b.add_css_class("menu-row")
+            for c in css:
+                b.add_css_class(c)
+            line = Gtk.Box(spacing=12, hexpand=True, halign=Gtk.Align.FILL)
+            tile = Gtk.Box(valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+            tile.add_css_class("menu-tile")
+            tile.add_css_class(f"tile-{color}")
+            tile.set_hexpand(False)
+            tile.append(Gtk.Image(icon_name=icon, pixel_size=18, halign=Gtk.Align.CENTER,
+                                  valign=Gtk.Align.CENTER, width_request=36, height_request=36))
+            line.append(tile)
+            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
+            for text, cls, ell in ((title, "menu-title", False), (sub, "menu-sub", True)):
+                lab = label(text, css=(cls,), ellipsize=ell) if ell else label(text, css=(cls,))
+                lab.set_xalign(0)
+                lab.set_halign(Gtk.Align.START)
+                words.append(lab)
+            line.append(words)
+            if keys:
+                k = label(keys, css=("menu-keys",))
+                k.set_valign(Gtk.Align.CENTER)
+                line.append(k)
+            b.set_child(line)
+            b.connect("clicked", lambda *_: pop.popdown())
+            self.menu_rows[title] = b
+            box.append(b)
+
+        for i, (head, items) in enumerate(self.MENU):
+            if i:
+                box.append(Gtk.Separator(margin_top=6, margin_bottom=2))
+            hl = label(head.upper(), css=("menu-head",))
+            hl.set_xalign(0)
+            hl.set_halign(Gtk.Align.START)
+            box.append(hl)
+            for item in items:
+                row(*item)
+        box.append(Gtk.Separator(margin_top=6, margin_bottom=4))
+        row("system-shutdown-symbolic", "Quit", "Close DadsFam Mail fully, no more mail checks", "app.quit",
+            "dark", "Ctrl+Q", css=("menu-quit",))
+        pop.set_child(box)
+        return pop
+
     # welcome
     def _welcome(self):
         tv = Adw.ToolbarView()
@@ -316,8 +390,8 @@ class MainWindow(Adw.ApplicationWindow):
         sp = Adw.StatusPage(title="Welcome to DadsFam Mail",
                             description="All your mailboxes in one place. Private, fast and simple.\n"
                                         "Start by adding your first mailbox.")
-        icon = Gtk.Image(icon_name="za.co.dadsfam.Mail")
-        icon.add_css_class("hero-icon")
+        from .logo import AnimatedLogo
+        icon = AnimatedLogo(size=128, margin_top=24)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, halign=Gtk.Align.CENTER)
         btn = Gtk.Button(halign=Gtk.Align.CENTER)
         btn.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Add your first mailbox"))
@@ -338,7 +412,7 @@ class MainWindow(Adw.ApplicationWindow):
                          ("forward", lambda: self.reply("forward")), ("archive", self.archive),
                          ("delete", self.delete), ("star", self.toggle_star), ("mark-unread", self.mark_unread),
                          ("mark-read", self.mark_read), ("edit-draft", self.edit_draft),
-                         ("search", lambda: self.search_toggle.set_active(True)),
+                         ("search", lambda: (self.search_toggle.set_active(True), self.search_entry.grab_focus())),
                          ("next", lambda: self._step(1)), ("prev", lambda: self._step(-1)),
                          ("spam", self.report_spam), ("not-spam", self.not_spam), ("block", self.block_sender),
                          ("rule-from", self.rule_from_sender), ("print", self.print_message),
@@ -347,6 +421,7 @@ class MainWindow(Adw.ApplicationWindow):
                          ("select-all", self.select_all), ("escape", self.escape),
                          ("mark-all-read", self.mark_all_read), ("manage-rules", self.manage_rules),
                          ("spam-settings", self.spam_settings), ("whats-new", self.whats_new),
+                         ("check-updates", lambda: self.updates.check_now()),
                          ("pop-out", lambda: self.open_key_now and self.pop_out(self.open_key_now)),
                          ("toggle-folders", lambda: self.side_toggle.set_active(not self.side_toggle.get_active()))):
             a = Gio.SimpleAction.new(name, None)
@@ -695,8 +770,19 @@ class MainWindow(Adw.ApplicationWindow):
             self.app.service.load_older(acc, path)
 
     # search
-    def _search_mode(self, bar, *_):
-        if not bar.get_search_mode() and self.search_text:
+    def _stop_search(self):
+        if self.search_toggle.get_active():
+            self.search_toggle.set_active(False)
+        else:
+            self._search_toggled(self.search_toggle)
+
+    def _search_toggled(self, btn):
+        if btn.get_active():
+            self.search_entry.grab_focus()
+            return
+        if self.search_entry.get_text():
+            self.search_entry.set_text("")
+        if self.search_text:
             self.search_text = ""
             self.server_hits = None
             self.reload_list(scroll_top=True)
@@ -830,8 +916,8 @@ class MainWindow(Adw.ApplicationWindow):
             self.open_key_now = None
             self.reader.clear()
             self._update_actions()
-        elif self.search_bar.get_search_mode():
-            self.search_toggle.set_active(False)
+        elif self.search_entry.get_text() or self.search_toggle.get_active():
+            self._stop_search()
 
     def _on_quick(self, lst, item, action):
         keys = item.keys
@@ -1178,7 +1264,7 @@ class MainWindow(Adw.ApplicationWindow):
         addr = pm.from_addr.lower()
         dlg = Adw.AlertDialog(heading="Block this sender?",
                               body=f"Mail from {addr} will go straight to Junk from now on, "
-                                   "and this message moves there now. You can unblock them in Preferences.")
+                                   "and this message moves there now. You can unblock them in Settings.")
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("domain", f"Block all of @{addr.split('@')[-1]}")
         dlg.add_response("block", "Block sender")
@@ -1309,7 +1395,7 @@ class MainWindow(Adw.ApplicationWindow):
             if sender not in lst:
                 lst.append(sender)
                 self.app.config.set("trusted_senders", lst)
-            self.toast("Done. You can undo this in Preferences.")
+            self.toast("Done. You can undo this in Settings.")
         t.connect("button-clicked", yes)
         self.toasts.add_toast(t)
 

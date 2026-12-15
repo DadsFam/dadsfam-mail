@@ -11,11 +11,31 @@ WINDOWS_ONLY = {"Much smoother on Windows", "Readable text on Windows", "Emails 
                 "Even quicker safe drawing", "No black frame in Fast drawing"}
 
 NEWS = [
+    ("open-menu-symbolic", "A bigger, clearer menu",
+     "The menu at the top left is now big and easy to read. Every choice has a coloured picture, a "
+     "name and a line saying what it does, in two groups: Your mail, and DadsFam Mail. Check for "
+     "updates is in it too."),
+    ("preferences-system-symbolic", "Settings without the scrolling",
+     "Preferences is now called Settings and opens nearly as big as the window, with every page name "
+     "along the top in words. The new search button finds any setting by typing a word, like "
+     "\u201cupdates\u201d or \u201cpictures\u201d."),
+    ("system-search-symbolic", "Search box always there",
+     "The search box now sits above your mail all the time: click it and type. Check mail is a big "
+     "button at the top right, and Select and All read sit next to the search box, so the chips "
+     "All, Unread, Starred and Files have their own row."),
+    ("mail-reply-sender-symbolic", "Bigger buttons on an open message",
+     "Reply, Forward, Archive, Delete and the rest now show the word under the picture, so the words "
+     "stay even when the reading pane is narrow. Buttons you use less move into More when space "
+     "runs out."),
+    ("za.co.dadsfam.Mail", "The logo moves",
+     "The DadsFam Mail logo gently floats and its heart beats on the welcome page, next to the name "
+     "at the top left and when no message is open. If you switched animations off in your "
+     "computer's settings it stays still."),
     ("software-update-available-symbolic", "Updates with one click",
      "When a new version is out, a bar above your mail says so. Press Update, type your password, and "
      "it's installed. The new version only comes from DadsFam Mail's own page on GitHub, and it is "
      "checked before anything is installed. Nothing about you or your mail is sent. You can switch "
-     "the daily look off in Preferences > General."),
+     "the daily look off in Settings > General."),
     ("za.co.dadsfam.Mail", "A new look",
      "DadsFam Mail has its own logo now: an envelope with a heart seal. It shows in your app list, "
      "the window and the About box."),
@@ -27,7 +47,7 @@ NEWS = [
      "computer, Linux or Windows, and it gets the same rules by itself, and a change on one computer "
      "reaches the others within a few minutes. They're kept in a small hidden folder inside your own "
      "mailbox, so no other server is used. Only rules and blocked senders are shared, never passwords. "
-     "You can switch it off in Preferences > Rules."),
+     "You can switch it off in Settings > Rules."),
     ("power-profile-performance-symbolic", "The window opens about three times faster",
      "The folders behind More folders are now made the first time you open them, not every time the "
      "window starts or your folders change. With many folders or Gmail labels the window comes up "

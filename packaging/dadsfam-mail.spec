@@ -1,5 +1,5 @@
 Name:           dadsfam-mail
-Version:        1.5.1
+Version:        1.6.0
 Release:        1%{?dist}
 Summary:        All your mailboxes in one place
 License:        GPL-3.0-or-later
@@ -44,6 +44,13 @@ install -m 644 data/za.co.dadsfam.Mail.metainfo.xml %{buildroot}%{_metainfodir}/
 %{_metainfodir}/za.co.dadsfam.Mail.metainfo.xml
 
 %changelog
+* Tue Dec 15 2026 DadsFam - 1.6.0-1
+- Bigger, clearer main menu with Check for updates
+- Preferences is now Settings: opens big, with search and page names along the top
+- Search box always above the mail list; Check mail button; chips on their own row
+- Reader buttons show the word under the picture; less-used ones move into More
+- Moving logo on the welcome page, the sidebar and when no message is open
+
 * Mon Dec 14 2026 DadsFam - 1.5.1-1
 - One-click updates from DadsFam Mail's GitHub page, checked against the release checksums before installing
 - New DadsFam Mail logo

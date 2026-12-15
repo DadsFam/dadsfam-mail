@@ -209,14 +209,15 @@ class RibbonRow(Gtk.Widget):
             return w, w
         key = lab.get_label()
         cache = c.__dict__.setdefault("_dfm_sizes", {})
+        stacked = c.has_css_class("stacked")
         if lab.get_visible():
             text = lab.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-            cache[key] = (w, max(24, w - text - 6))
+            cache[key] = (w, 46 if stacked else max(24, w - text - 6))   # stacked: pictures-only size from the CSS
             return cache[key]
         if key in cache:
             return cache[key][0], w
         text = lab.get_layout().get_pixel_size()[0] if key else 0
-        return w + text + 12, w
+        return (max(w, w - 20 + text) if stacked else w + text + 12), w
 
     def _vis(self):
         return [c for c in self._kids if c.get_visible()]
@@ -324,6 +325,10 @@ class RibbonRow(Gtk.Widget):
         want = self._want if self._want is not None else self._compact
         changed = want != self._compact
         self._compact = want
+        if want:
+            self.add_css_class("pictures-only")
+        else:
+            self.remove_css_class("pictures-only")
         for c in self._kids:
             lab = _inner_label(c)
             if lab is not None and lab.get_visible() == want:      # also catches a button whose word changed
@@ -364,6 +369,21 @@ class RibbonRow(Gtk.Widget):
                 a = Gdk.Rectangle()
                 a.x = a.y = a.width = a.height = 0
                 c.size_allocate(a, -1)
+
+
+def stack_words(btn):
+    """Put the word UNDER the picture (like a big office toolbar), so each button is narrow and
+    the words can stay on screen in a smaller window."""
+    content = btn.get_child()
+    box = content.get_first_child() if isinstance(content, Adw.ButtonContent) else None
+    if isinstance(box, Gtk.Box):
+        box.set_orientation(Gtk.Orientation.VERTICAL)
+        box.set_spacing(3)
+        lab = box.get_last_child()
+        if isinstance(lab, Gtk.Label):
+            lab.set_xalign(0.5)
+        btn.add_css_class("stacked")
+    return btn
 
 
 def ribbon_box(margin_top=4, margin_bottom=6):
