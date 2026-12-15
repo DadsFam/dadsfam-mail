@@ -1,6 +1,8 @@
 ; DadsFam Mail for Windows 11 - installer
 ; Installs for the signed-in Windows user only, so it never asks for an administrator password.
-; Build on Linux:  makensis -DSTAGE=/path/to/stage -DOUTFILE=DadsFam-Mail-Setup-1.5.0.exe dadsfam-mail.nsi
+; Build on Linux:  makensis -DVERSION=1.7.0 -DSTAGE=/path/to/stage -DOUTFILE=DadsFam-Mail-Setup-1.7.0.exe dadsfam-mail.nsi
+; DadsFam Mail updates itself by running this installer with /S (silent): it closes the app,
+; replaces the program files and opens the app again.
 
 Unicode true
 Target amd64-unicode
@@ -10,7 +12,9 @@ ManifestDPIAware true
 RequestExecutionLevel user
 
 !define APPNAME "DadsFam Mail"
-!define VERSION "1.5.0"
+!ifndef VERSION
+  !define VERSION "1.7.0"
+!endif
 !define PUBLISHER "DadsFam"
 !define EXE "DadsFam Mail.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\DadsFamMail"
@@ -31,7 +35,7 @@ BrandingText "${APPNAME} ${VERSION}"
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 
-VIProductVersion "1.5.0.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "FileDescription" "${APPNAME} installer"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"

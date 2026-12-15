@@ -18,12 +18,18 @@ def _sec_index(value):
 
 
 class AccountDialog(Adw.Dialog):
-    def __init__(self, app, account=None, on_done=None):
+    def __init__(self, app, account=None, on_done=None, prefilled=None, note=""):
+        """prefilled: a new mailbox with its details already known (brought over from Evolution);
+        only the password or the sign-in is left to do."""
         super().__init__(title="Add a mailbox" if account is None else "Mailbox settings",
                          content_width=600, content_height=720)
         self.app = app
         self.editing = account is not None
-        self.account = Account.from_dict(vars(account).copy()) if account else Account(color=app.config.next_color())
+        self.prefilled_note = note
+        if prefilled is not None:
+            self.account = Account.from_dict(vars(prefilled).copy())
+        else:
+            self.account = Account.from_dict(vars(account).copy()) if account else Account(color=app.config.next_color())
         self.on_done = on_done
         self.provider = providers.BY_KEY.get(self.account.provider, providers.BY_KEY["other"])
         self.oauth_done = False
@@ -33,7 +39,12 @@ class AccountDialog(Adw.Dialog):
         self.toasts = Adw.ToastOverlay()
         self.toasts.set_child(self.nav)
         self.set_child(self.toasts)
-        if not self.editing:
+        if prefilled is not None:
+            self.nav.add(self._details_page())
+            # everything else is filled in: the password (or the sign-in) is the one thing left
+            if not self.account.auth.startswith("oauth"):
+                self.connect("map", lambda *_: GLib.timeout_add(150, lambda: (self.pw_row.grab_focus(), False)[1]))
+        elif not self.editing:
             self.nav.add(self._provider_page())
         else:
             self.nav.add(self._details_page())
@@ -104,8 +115,10 @@ class AccountDialog(Adw.Dialog):
         self.error.set_revealed(False)
         tv.add_top_bar(self.error)
 
-        g = Adw.PreferencesGroup(title=p.name if not self.editing else (a.title or p.name),
-                                 description=None if self.editing else "Type your details and press Connect.")
+        desc = None if self.editing else "Type your details and press Connect."
+        if self.prefilled_note:
+            desc = self.prefilled_note
+        g = Adw.PreferencesGroup(title=p.name if not self.editing else (a.title or p.name), description=desc)
         page.add(g)
         self.name_row = Adw.EntryRow(title="Your name (people see this)", text=a.display_name)
         self.email_row = Adw.EntryRow(title="Email address", text=a.email)

@@ -1,7 +1,7 @@
 """The main window: folders | messages | reader."""
 from gi.repository import Adw, Gio, GLib, GObject, Gtk, Gdk
 
-from . import APP_NAME
+from . import APP_NAME, WINDOWS
 from .compose import ComposeWindow
 from .msglist import MessageList, parse_drag
 from .reader import Reader
@@ -320,6 +320,8 @@ class MainWindow(Adw.ApplicationWindow):
     MENU = (
         ("Your mail", (
             ("list-add-symbolic", "Add a mailbox", "Gmail, Outlook, work mail and more", "app.add-account", "blue", ""),
+            ("document-send-symbolic", "Bring over from Evolution", "Mailboxes, rules and signatures",
+             "win.import-evolution", "orange", ""),
             ("dfm-filter-symbolic", "Rules", "Sort your mail into folders by itself", "win.manage-rules", "purple", ""),
             ("dfm-spam-symbolic", "Spam and DadsFam Shield", "Stop junk mail and scams", "win.spam-settings", "red", ""),
         )),
@@ -376,6 +378,8 @@ class MainWindow(Adw.ApplicationWindow):
             hl.set_halign(Gtk.Align.START)
             box.append(hl)
             for item in items:
+                if item[3] == "win.import-evolution" and WINDOWS:
+                    continue        # Evolution is a Linux mail app
                 row(*item)
         box.append(Gtk.Separator(margin_top=6, margin_bottom=4))
         row("system-shutdown-symbolic", "Quit", "Close DadsFam Mail fully, no more mail checks", "app.quit",
@@ -399,6 +403,23 @@ class MainWindow(Adw.ApplicationWindow):
         btn.add_css_class("gradient-pill")
         btn.set_action_name("app.add-account")
         box.append(btn)
+        if not WINDOWS:
+            from . import evolution_import
+            try:
+                evo = evolution_import.find()
+            except Exception:
+                evo = None
+            if evo and evo.accounts:
+                eb = Gtk.Button(halign=Gtk.Align.CENTER)
+                eb.set_child(Adw.ButtonContent(icon_name="document-send-symbolic",
+                                               label="Bring my mail over from Evolution"))
+                eb.add_css_class("big-pill")
+                eb.add_css_class("evo-pill")
+                eb.set_action_name("win.import-evolution")
+                eb.set_tooltip_text("Your mailboxes, rules and signatures from Evolution. Evolution stays as it is.")
+                box.append(eb)
+                sp.set_description("All your mailboxes in one place. Private, fast and simple.\n"
+                                   "I found Evolution on this computer, so you can bring everything over.")
         sp.set_child(box)
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, vexpand=True)
         outer.append(icon)
@@ -422,6 +443,7 @@ class MainWindow(Adw.ApplicationWindow):
                          ("mark-all-read", self.mark_all_read), ("manage-rules", self.manage_rules),
                          ("spam-settings", self.spam_settings), ("whats-new", self.whats_new),
                          ("check-updates", lambda: self.updates.check_now()),
+                         ("import-evolution", self.import_evolution),
                          ("pop-out", lambda: self.open_key_now and self.pop_out(self.open_key_now)),
                          ("toggle-folders", lambda: self.side_toggle.set_active(not self.side_toggle.get_active()))):
             a = Gio.SimpleAction.new(name, None)
@@ -1403,6 +1425,10 @@ class MainWindow(Adw.ApplicationWindow):
     def add_account(self, on_done=None):
         from .account_dialog import AccountDialog
         AccountDialog(self.app, None, on_done).present(self.get_visible_dialog() or self)
+
+    def import_evolution(self):
+        from .evolution_ui import EvolutionImportDialog
+        EvolutionImportDialog(self.app).present(self.get_visible_dialog() or self)
 
     def edit_account(self, account_id, on_done=None):
         from .account_dialog import AccountDialog

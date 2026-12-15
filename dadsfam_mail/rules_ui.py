@@ -259,27 +259,38 @@ class _ConditionRow(Gtk.Box):
         self.op.set_selected(okeys.index(cond.get("op")) if cond.get("op") in okeys else 0)
         self.entry = Gtk.Entry(text=cond.get("value") or "", hexpand=True,
                                placeholder_text="type a word, a name or an address")
+        self.header = Gtk.Entry(text=cond.get("header") or "", width_chars=10,
+                                placeholder_text="header, like List-Id",
+                                tooltip_text="The name of the header line, like List-Id or X-Spam-Flag")
         rm = Gtk.Button(tooltip_text="Remove this condition", valign=Gtk.Align.CENTER)
         rm.set_child(Adw.ButtonContent(icon_name="list-remove-symbolic", label="Remove"))
         rm.add_css_class("flat")
         rm.connect("clicked", lambda *_: dialog.remove_condition(self))
-        for w in (self.field, self.op, self.entry, rm):
+        for w in (self.field, self.header, self.op, self.entry, rm):
             self.append(w)
+        self.header.connect("changed", lambda *_: dialog.changed())
         self.field.connect("notify::selected", lambda *_: self._sync())
         self.op.connect("notify::selected", lambda *_: dialog.changed())
         self.entry.connect("changed", lambda *_: dialog.changed())
         self._sync(first=True)
 
     def _sync(self, first=False):
-        flag = self.value()["field"] in R.FLAG_FIELDS
+        fld = self.value()["field"]
+        flag = fld in R.FLAG_FIELDS
         self.op.set_visible(not flag)
         self.entry.set_visible(not flag)
+        self.header.set_visible(fld == "header")
+        self.entry.set_placeholder_text("leave empty for “the line is there”" if fld == "header"
+                                        else "type a word, a name or an address")
         if not first:
             self.dialog.changed()
 
     def value(self):
-        return {"field": R.FIELDS[self.field.get_selected()][0], "op": R.OPS[self.op.get_selected()][0],
-                "value": self.entry.get_text().strip()}
+        d = {"field": R.FIELDS[self.field.get_selected()][0], "op": R.OPS[self.op.get_selected()][0],
+             "value": self.entry.get_text().strip()}
+        if d["field"] == "header":
+            d["header"] = self.header.get_text().strip().rstrip(":")
+        return d
 
 
 class _ActionRow(Gtk.Box):
@@ -301,7 +312,7 @@ class _ActionRow(Gtk.Box):
         self._sync(first=True)
 
     def _sync(self, first=False):
-        move = self.value()["do"] == "move"
+        move = self.value()["do"] in ("move", "copy")
         self.folder.set_visible(move)
         self.spacer.set_visible(not move)
         if not first:
@@ -309,7 +320,7 @@ class _ActionRow(Gtk.Box):
 
     def value(self):
         d = {"do": R.ACTIONS[self.do.get_selected()][0]}
-        if d["do"] == "move":
+        if d["do"] in ("move", "copy"):
             d["folder"] = self.folder.get_text().strip()
         return d
 
@@ -514,12 +525,13 @@ class RuleDialog(Adw.Dialog):
         return r
 
     def problem(self, r):
-        conds = [c for c in r["conditions"] if c["field"] in R.FLAG_FIELDS or c["value"]]
+        conds = [c for c in r["conditions"] if c["field"] in R.FLAG_FIELDS or c["value"]
+                 or (c["field"] == "header" and c.get("header"))]
         if not conds:
             return "Type what to look for in step 2."
         for a in r["actions"]:
-            if a["do"] == "move" and not a.get("folder"):
-                return "Choose the folder to move it to in step 3."
+            if a["do"] in ("move", "copy") and not a.get("folder"):
+                return f"Choose the folder to {a['do']} it to in step 3."
         return ""
 
     def changed(self):

@@ -8,9 +8,25 @@ WINDOWS_ONLY = {"Much smoother on Windows", "Readable text on Windows", "Emails 
                 "Smoother while mail comes in", "Back on the graphics card",
                 "No more crashes from the graphics card", "The safe way of drawing is much quicker",
                 "Right-click menus on folders work again", "No more freeze when you mark mail read",
-                "Even quicker safe drawing", "No black frame in Fast drawing"}
+                "Even quicker safe drawing", "No black frame in Fast drawing", "Updates with one click on Windows"}
+LINUX_ONLY = {"Bring your mail over from Evolution"}
 
 NEWS = [
+    ("document-send-symbolic", "Bring your mail over from Evolution",
+     "Moving from Evolution? Open the menu and choose Bring over from Evolution. DadsFam Mail finds "
+     "your Evolution mailboxes, rules (filters) and signatures and copies them over. You only type "
+     "each mailbox's password once, because Evolution's saved passwords are never read. Evolution "
+     "itself stays exactly as it was. Rules that run a program or forward mail aren't copied, and "
+     "the last page tells you anything that was left out."),
+    ("software-update-available-symbolic", "Updates with one click on Windows",
+     "When a new version is out, press Update in the bar above your mail. DadsFam Mail downloads it "
+     "from its own page on GitHub, checks it, closes for a moment, installs it and opens again by "
+     "itself. No administrator password is needed."),
+    ("dfm-filter-symbolic", "More ways to make rules",
+     "Rules can now look at a header line (like List-Id for mailing lists), check that words are "
+     "missing (isn't, doesn't start with, doesn't end with), look for all of a set of words, match "
+     "the sender or who it was sent to, catch mail with no attachment, or catch every message. A new "
+     "action copies mail to a folder and leaves it where it is too."),
     ("open-menu-symbolic", "A bigger, clearer menu",
      "The menu at the top left is now big and easy to read. Every choice has a coloured picture, a "
      "name and a line saying what it does, in two groups: Your mail, and DadsFam Mail. Check for "
@@ -216,7 +232,7 @@ def show_whats_new(window):
     tv.add_top_bar(Adw.HeaderBar())
     page = Adw.PreferencesPage()
     g = Adw.PreferencesGroup(title=f"DadsFam Mail {VERSION}")
-    for icon, title, text in [n for n in NEWS if WINDOWS or n[1] not in WINDOWS_ONLY]:
+    for icon, title, text in [n for n in NEWS if (WINDOWS or n[1] not in WINDOWS_ONLY) and not (WINDOWS and n[1] in LINUX_ONLY)]:
         r = Adw.ActionRow(title=title, subtitle=text)
         r.set_subtitle_lines(5)
         img = Gtk.Image.new_from_icon_name(icon)

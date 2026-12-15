@@ -386,6 +386,10 @@ class Connection:
         self.check(typ, data, "Copying the message")
         self.expunge(uids)
 
+    def copy(self, uids, dest):
+        typ, data = self.imap.uid("COPY", uidset(uids), ip.quote_mailbox(dest))
+        self.check(typ, data, "Copying the message")
+
     def expunge(self, uids):
         s = uidset(uids)
         typ, data = self.imap.uid("STORE", s, "+FLAGS.SILENT", r"(\Deleted)")
@@ -1012,11 +1016,19 @@ class MailService:
         if self.store.folder(account_id, want):
             return want
         folders = self.store.folders(account_id)
+        # a path written with "/" (as Evolution does) in a mailbox that uses "." between folders
+        delims = {f["delim"] for f in folders if f["delim"]}
+        if "/" in want:
+            for d in delims - {"/"}:
+                alt = want.replace("/", d)
+                if self.store.folder(account_id, alt):
+                    return alt
+                if not alt.upper().startswith("INBOX" + d) and self.store.folder(account_id, f"INBOX{d}{alt}"):
+                    return f"INBOX{d}{alt}"
         name = want
-        for f in folders:
-            if f["delim"] and f["delim"] in want:
-                name = want.split(f["delim"])[-1]
-                break
+        for d in delims | {"/"}:
+            if d in name:
+                name = name.split(d)[-1]
         low = name.strip().lower()
         for f in folders:
             leaf = f["path"].split(f["delim"])[-1] if f["delim"] else f["path"]
@@ -1024,7 +1036,14 @@ class MailService:
                 return f["path"]
         inbox = next((f for f in folders if f["special"] == "inbox"), None)
         delim = (inbox or {}).get("delim") or "/"
-        dest = f"INBOX{delim}{name}" if delim == "." else name
+        parts = [p for p in want.split("/") if p.strip()] if "/" in want else []
+        if len(parts) > 1:
+            # a whole path, as Evolution writes it: make the same folders here
+            if delim == "." and parts[0].upper() != "INBOX":
+                parts = ["INBOX"] + parts
+            dest = delim.join(parts)
+        else:
+            dest = f"INBOX{delim}{name}" if delim == "." else name
         try:
             conn.create(dest)
         except MailError:
@@ -1042,7 +1061,7 @@ class MailService:
         conn.select(path)
         if R.needs_body(rules):
             for r in rows:
-                if r.get("_body"):
+                if r.get("_body") and r.get("_headers") is not None:
                     continue
                 raw = self.store.body(account_id, path, r["uid"])
                 if raw is None and (r.get("size") or 0) < 3_000_000:
@@ -1054,13 +1073,15 @@ class MailService:
                         raw = None
                 if raw:
                     try:
-                        r["_body"] = mime.ParsedMessage(raw).plain_text() or ""
+                        pm = mime.ParsedMessage(raw)
+                        r["_body"] = pm.plain_text() or ""
+                        r["_headers"] = [(str(k), mime.decode_str(str(v))) for k, v in pm.msg.raw_items()]
                     except Exception:
                         pass
         decided = R.plan(rows, account_id, rules, self.config.get("blocked_senders") or [], me=me)
         if not decided:
             return rows
-        by_dest, touched = {}, set()
+        by_dest, by_copy, touched = {}, {}, set()
         for uid, acts in decided.items():
             for act in acts:
                 kind = act[0]
@@ -1073,6 +1094,8 @@ class MailService:
                         self.store.set_flag(account_id, path, uid, "flagged", True)
                     elif kind == "move":
                         by_dest.setdefault(self._rule_folder(conn, account_id, act[1]), []).append(uid)
+                    elif kind == "copy":
+                        by_copy.setdefault(self._rule_folder(conn, account_id, act[1]), []).append(uid)
                     elif kind in ("junk", "archive"):
                         by_dest.setdefault(self._special_path(conn, account_id, kind), []).append(uid)
                     elif kind == "delete":
@@ -1081,6 +1104,16 @@ class MailService:
                 except MailError as e:
                     self.emit("error", account_id, str(e))
             touched.add(uid)
+        for dest, uids in by_copy.items():
+            if dest == path:
+                continue
+            try:
+                conn.select(path)
+                conn.copy(uids, dest)
+                if self.store.folder(account_id, dest):
+                    self.sync_folder(account_id, dest)
+            except MailError as e:
+                self.emit("error", account_id, f"A rule couldn't copy mail to {dest}: {e}")
         moved = set()
         for dest, uids in by_dest.items():
             if dest == path:

@@ -361,3 +361,22 @@ menubutton.ribbon-button.stacked > button label { font-size: 0.84em; font-weight
   background-image: linear-gradient(120deg, alpha(@df_a, 0.20), alpha(@df_b, 0.22));
   color: @df_b;
 }
+
+/* 1.7.0: Bring over from Evolution */
+button.evo-pill {
+  background-image: linear-gradient(135deg, #ff9a3c, #e66100);
+  color: white;
+  font-weight: 700;
+  box-shadow: 0 4px 14px alpha(#e66100, 0.35);
+}
+button.evo-pill:hover { background-image: linear-gradient(135deg, #ffad5c, #f06f10); }
+.evo-import row.evo-note { background: alpha(@accent_bg_color, 0.06); }
+.evo-import row.evo-note .subtitle { opacity: 0.9; }
+.evo-done-tick {
+  color: white;
+  background-image: linear-gradient(135deg, #3ad07a, #1a9e57);
+  border-radius: 999px;
+  padding: 14px;
+  box-shadow: 0 6px 20px alpha(#26a269, 0.4);
+}
+.evo-done-text { font-size: 1.1em; font-weight: 600; }

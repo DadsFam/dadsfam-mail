@@ -14,7 +14,8 @@ Free and open source, with no ads, no tracking and no account of ours to sign up
 - **Big, clearly labelled buttons and a simple menu**: made to be easy for everyone, not just computer people. Settings has a search, so any setting is a word away.
 - **Save any email** as a PDF or an .eml file (Ctrl+S).
 - **Light and dark looks**, colours, text size and a layout that remembers itself.
-- **One-click updates** on Fedora and Arch-based Linux.
+- **Moving from Evolution?** One button brings your mailboxes, rules and signatures over.
+- **One-click updates** on Fedora, Arch-based Linux and Windows.
 
 ## Install
 
@@ -36,7 +37,7 @@ On KDE Plasma your passwords go in KDE Wallet. On XFCE and other desktops, also 
 
 **Windows 10 and 11**
 
-Run `DadsFam-Mail-Setup-<version>.exe` when a release includes it.
+Run `DadsFam-Mail-Setup-<version>.exe`. It installs for your Windows account only, with no administrator password. It isn't code-signed yet, so SmartScreen may ask: choose **More info**, then **Run anyway**.
 
 Check a download against the release's `SHA256SUMS` file with `sha256sum -c SHA256SUMS --ignore-missing`.
 
@@ -49,9 +50,10 @@ Before anything is installed, the app makes sure that:
 1. the file comes from this exact project, over HTTPS, and only from GitHub's own download servers;
 2. it's newer than what you have (never an older version);
 3. its SHA-256 matches the release's `SHA256SUMS`;
-4. the package itself says it is `dadsfam-mail` at exactly that version.
+4. the package (or Windows installer) itself says it is DadsFam Mail at exactly that version.
 
 Your system's own installer (`dnf` or `pacman`) then installs it, behind your system's own password window.
+On Windows the file is DadsFam Mail's own installer: after the same checks (the installer must say inside itself that it is DadsFam Mail at exactly that version), you press **Install and restart** and it updates the app for your Windows account only.
 Nothing about you or your mail is sent. You can switch the daily check off in Settings > General.
 
 ## Your privacy and safety

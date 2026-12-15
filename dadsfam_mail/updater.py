@@ -12,6 +12,10 @@ How an update is checked, step by step:
      dadsfam-mail at exactly that version.
   5. Only then does the system's own installer (dnf or pacman) put it in, after your password
      is asked by the system's own password window (pkexec).
+On Windows the file is DadsFam Mail's own installer. It goes through the same checks (and must
+say inside itself that it is DadsFam Mail at exactly that version), and only when you press
+"Install and restart" does it run, for your Windows account only, with no administrator rights.
+It closes DadsFam Mail, puts the new version in and opens it again.
 Nothing about you or your mail is ever sent: the only thing GitHub sees is that a copy of
 DadsFam Mail asked which version is newest.
 """
@@ -59,7 +63,13 @@ def asset_name(kind, version):
         return f"dadsfam-mail-{version}-1.fc.noarch.rpm"
     if kind == "arch":
         return f"dadsfam-mail-{version}-1-any.pkg.tar.zst"
+    if kind == "windows":
+        return f"DadsFam-Mail-Setup-{version}.exe"
     return None
+
+
+ONE_CLICK = ("rpm", "arch", "windows")
+WIN_UNINSTALLER = "Uninstall DadsFam Mail.exe"
 
 
 # ---------- how this copy was installed ----------
@@ -76,13 +86,16 @@ _kind = None
 
 
 def install_kind():
-    """'rpm' or 'arch' when the system's package manager owns this copy (one-click updates),
-    'windows' or 'manual' otherwise (the download page is opened instead)."""
+    """'rpm' or 'arch' when the system's package manager owns this copy, 'windows' when our own
+    Windows installer put it in (all three get one-click updates), 'manual' otherwise (the
+    download page is opened instead)."""
     global _kind
     if _kind is None:
         here = Path(__file__).resolve()
         if WINDOWS:
-            _kind = "windows"
+            # <install folder>\app\dadsfam_mail\updater.py, with our uninstaller in <install folder>
+            root = here.parent.parent.parent
+            _kind = "windows" if (root / WIN_UNINSTALLER).is_file() else "manual"
         elif str(here).startswith("/usr/share/dadsfam-mail/"):
             if shutil.which("rpm") and shutil.which("dnf") and _quiet(["rpm", "-q", "dadsfam-mail"]):
                 _kind = "rpm"
@@ -215,11 +228,46 @@ def package_says(path, kind):
             elif line.startswith("pkgver = "):
                 ver = line[9:].strip().rsplit("-", 1)[0]
         return name, ver
+    if kind == "windows":
+        return exe_says(path)
     return None, None
 
 
+def _utf16_value(blob, key):
+    """The text after a key in a Windows version resource (keys and values are UTF-16)."""
+    k = (key + "\0").encode("utf-16-le")
+    i = blob.find(k)
+    if i < 0:
+        return None
+    i += len(k)
+    while i + 1 < len(blob) and blob[i:i + 2] == b"\0\0":      # padding up to the value
+        i += 2
+    end = i
+    while end + 1 < len(blob) and blob[end:end + 2] != b"\0\0" and end - i < 200:
+        end += 2
+    try:
+        return blob[i:end].decode("utf-16-le")
+    except UnicodeDecodeError:
+        return None
+
+
+def exe_says(path):
+    """(name, version) from the installer's own version details. The details sit in the small
+    start of the file; the rest is the packed app."""
+    with open(path, "rb") as f:
+        blob = f.read(4 * 1024 * 1024)
+    if blob[:2] != b"MZ":
+        return None, None
+    name = _utf16_value(blob, "ProductName")
+    ver = _utf16_value(blob, "ProductVersion")
+    return ("dadsfam-mail" if name == "DadsFam Mail" else name), ver
+
+
 def _private_dir():
-    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "dadsfam-mail"
+    if WINDOWS:
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DadsFam Mail" / "updates"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "dadsfam-mail"
     base.mkdir(parents=True, exist_ok=True)
     os.chmod(base, 0o700)
     for old in base.glob("update-*"):         # leftovers from an earlier update
@@ -230,14 +278,15 @@ def _private_dir():
 def download_verified(info, kind):
     """Download and check the package. Returns its path (in a folder only you can read)."""
     if not info.get("package") or not info.get("sums"):
-        raise UpdateError("This release has no file for your kind of Linux yet.")
+        raise UpdateError("This release has no file for your computer yet.")
     name, url, _size = info["package"]
     sums = parse_sums(_get(info["sums"][1], MAX_SUMS).decode("utf-8", "replace"))
     want = sums.get(name)
     if not want:
         raise UpdateError("The release's checksum list doesn't include this file, so it wasn't installed.")
     folder = _private_dir()
-    dest = folder / ("dadsfam-mail-update.rpm" if kind == "rpm" else "dadsfam-mail-update.pkg.tar.zst")
+    dest = folder / {"rpm": "dadsfam-mail-update.rpm", "arch": "dadsfam-mail-update.pkg.tar.zst",
+                     "windows": "DadsFam-Mail-Setup.exe"}[kind]
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         _get(url, MAX_PACKAGE, to_file=f)
@@ -268,8 +317,30 @@ def typed_command(path, kind):
     return "sudo " + " ".join(cmd) if cmd else ""
 
 
+def windows_command(path):
+    """Run our installer silently (/S). It closes the app, updates it and opens it again."""
+    return [str(path), "/S"]
+
+
+def start_windows_install(path):
+    """Start the installer on its own, so it keeps going after DadsFam Mail closes.
+    Returns True when it started."""
+    path = Path(path)
+    if not path.is_file() or exe_says(path)[0] != "dadsfam-mail":
+        return False
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen(windows_command(path), close_fds=True, cwd=str(path.parent), creationflags=flags,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
+
+
 def install(path, kind):
     """Install with the system's password window. Returns 'ok', 'cancelled' or 'failed'."""
+    if kind == "windows":
+        return "ready"        # Windows: the person presses "Install and restart" first
     cmd = install_command(path, kind)
     if not cmd or not shutil.which("pkexec"):
         return "failed"
@@ -347,7 +418,7 @@ class Updates:
         if info:
             self.state = "found"
             kind = install_kind()
-            if kind in ("rpm", "arch") and info.get("package"):
+            if kind in ONE_CLICK and info.get("package"):
                 self._show(f"DadsFam Mail {info['version']} is ready. Press Update to install it.", "Update")
             else:
                 self._show(f"DadsFam Mail {info['version']} is out.", "Open download page")
@@ -371,13 +442,16 @@ class Updates:
         if self.state == "installed":
             self.restart()
             return
+        if self.state == "ready":
+            self._run_windows_installer()
+            return
         if not self.info or self.state != "found":
             return
         kind = install_kind()
         if self._manual_path:
             self._manual(self._manual_path, kind)
             return
-        if kind not in ("rpm", "arch") or not self.info.get("package"):
+        if kind not in ONE_CLICK or not self.info.get("package"):
             open_uri(self.info["page"], self.win)
             return
         self.state = "installing"
@@ -407,6 +481,11 @@ class Updates:
             self._show(f"DadsFam Mail {v} is installed. Restart the app to use it.", "Restart now")
             if path:
                 shutil.rmtree(path.parent, ignore_errors=True)
+        elif result == "ready":
+            self.state = "ready"
+            self.path = path
+            self._show(f"DadsFam Mail {v} is downloaded and checked. It closes for a moment, installs "
+                       "and opens again by itself.", "Install and restart")
         elif result == "cancelled":
             self.state = "found"
             self._show(f"DadsFam Mail {v} is ready. Press Update to install it.", "Update")
@@ -417,8 +496,25 @@ class Updates:
             self._manual(path, kind)
         return False
 
+    def _run_windows_installer(self):
+        v = self.info["version"]
+        if not start_windows_install(self.path):
+            self.state = "found"
+            self._manual_path = None
+            self._show(f"DadsFam Mail {v} couldn't start its installer.", "Open download page")
+            self.info = dict(self.info, package=None)
+            return
+        self.state = "installing"
+        self._show(f"Installing DadsFam Mail {v}. It opens again by itself in a moment…", "")
+        from gi.repository import GLib
+        GLib.timeout_add(1200, lambda: (self.app.quit_app(), False)[1])
+
     def _manual(self, path, kind):
         from gi.repository import Adw, Gtk
+        if kind == "windows":
+            from .ui_util import open_uri
+            open_uri(self.info["page"], self.win)
+            return
         cmd = typed_command(path, kind) if path else ""
         d = Adw.AlertDialog(heading="Install the update yourself",
                             body="The checked file is ready. Open a terminal, paste this line and press "

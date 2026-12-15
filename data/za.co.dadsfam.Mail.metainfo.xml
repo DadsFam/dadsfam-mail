@@ -10,7 +10,7 @@
   <developer id="za.co.dadsfam"><name>DadsFam</name></developer>
   <url type="homepage">https://github.com/DadsFam/dadsfam-mail</url>
   <url type="bugtracker">https://github.com/DadsFam/dadsfam-mail/issues</url>
-  <releases><release version="1.6.0" date="2026-12-15"/><release version="1.5.1" date="2026-12-14"/><release version="1.5.0" date="2026-12-14"/><release version="1.4.9" date="2026-12-13"/><release version="1.4.8" date="2026-12-13"/><release version="1.4.7" date="2026-12-13"/><release version="1.4.6" date="2026-12-13"/><release version="1.4.5" date="2026-12-13"/>
+  <releases><release version="1.7.0" date="2026-12-15"/><release version="1.6.0" date="2026-12-15"/><release version="1.5.1" date="2026-12-14"/><release version="1.5.0" date="2026-12-14"/><release version="1.4.9" date="2026-12-13"/><release version="1.4.8" date="2026-12-13"/><release version="1.4.7" date="2026-12-13"/><release version="1.4.6" date="2026-12-13"/><release version="1.4.5" date="2026-12-13"/>
     <release version="1.4.4" date="2026-12-13"/>
     <release version="1.4.3" date="2026-12-13"/>
     <release version="1.4.2" date="2026-12-13"/>

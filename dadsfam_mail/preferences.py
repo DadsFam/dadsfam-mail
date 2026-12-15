@@ -107,7 +107,7 @@ class Preferences(Adw.PreferencesDialog):
         g.add(sw)
         how = {"rpm": "Updates install with one click and your password",
                "arch": "Updates install with one click and your password",
-               "windows": "New versions open the download page",
+               "windows": "Updates install with one click, no password needed",
                "manual": "New versions open the download page"}[install_kind()]
         row = Adw.ActionRow(title=f"You have version {VERSION}", subtitle=how)
         btn = Gtk.Button(label="Check now", valign=Gtk.Align.CENTER)

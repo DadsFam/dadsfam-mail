@@ -1,5 +1,5 @@
 Name:           dadsfam-mail
-Version:        1.6.0
+Version:        1.7.0
 Release:        1%{?dist}
 Summary:        All your mailboxes in one place
 License:        GPL-3.0-or-later
@@ -44,6 +44,12 @@ install -m 644 data/za.co.dadsfam.Mail.metainfo.xml %{buildroot}%{_metainfodir}/
 %{_metainfodir}/za.co.dadsfam.Mail.metainfo.xml
 
 %changelog
+* Tue Dec 15 2026 DadsFam - 1.7.0-1
+- Bring mailboxes, rules (filters) and signatures over from Evolution
+- One-click updates on Windows
+- New rule options: header lines, isn't / doesn't start or end with, all these words,
+  sender or recipient, no attachment, every message, and copy to folder
+
 * Tue Dec 15 2026 DadsFam - 1.6.0-1
 - Bigger, clearer main menu with Check for updates
 - Preferences is now Settings: opens big, with search and page names along the top
