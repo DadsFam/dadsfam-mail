@@ -1,0 +1,298 @@
+/* DadsFam Mail look: soft gradients, glow on the main buttons, calm lists. */
+@define-color df_a #3a8ff7;
+@define-color df_b #6a4ff0;
+@define-color df_c #b03fd6;
+
+.brand-title {
+  font-weight: 800;
+  font-size: 1.15em;
+  color: @df_b;
+}
+.compose-button {
+  background-image: linear-gradient(120deg, @df_a, @df_b 55%, @df_c);
+  color: white;
+  font-weight: 700;
+  border-radius: 14px;
+  padding: 10px 18px;
+  box-shadow: 0 4px 16px alpha(@df_b, 0.45);
+  transition: box-shadow 250ms ease, transform 200ms ease;
+}
+.compose-button:hover {
+  box-shadow: 0 6px 26px alpha(@df_c, 0.65);
+}
+.compose-button:active { transform: scale(0.98); }
+.compose-button label, .compose-button image { color: white; }
+
+.send-button {
+  background-image: linear-gradient(120deg, @df_a, @df_b 60%, @df_c);
+  color: white;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 4px 18px;
+  box-shadow: 0 2px 12px alpha(@df_b, 0.5);
+}
+.send-button:disabled { opacity: 0.5; }
+
+.hero-icon {
+  -gtk-icon-size: 112px;
+  -gtk-icon-shadow: 0 6px 24px alpha(@df_b, 0.55);
+  animation: float 4s ease-in-out infinite;
+}
+@keyframes float {
+  0% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+  100% { transform: translateY(0); }
+}
+
+.unread-badge {
+  background-image: linear-gradient(120deg, @df_a, @df_b);
+  color: white;
+  font-weight: 700;
+  font-size: 0.8em;
+  border-radius: 999px;
+  padding: 0 7px;
+  min-width: 10px;
+}
+.account-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 999px;
+}
+.account-header {
+  font-weight: 700;
+  font-size: 0.9em;
+  opacity: 0.85;
+  margin-top: 10px;
+}
+.folder-row-depth-1 { margin-left: 14px; }
+.folder-row-depth-2 { margin-left: 28px; }
+.folder-row-depth-3 { margin-left: 42px; }
+
+.message-row { padding: 9px 10px 9px 6px; }
+.message-row .sender { font-size: 1.0em; }
+.message-row.unread .sender { font-weight: 800; }
+.message-row.unread .subject { font-weight: 700; }
+.message-row .subject { font-size: 0.95em; }
+.message-row .snippet { font-size: 0.88em; opacity: 0.62; }
+.message-row .date { font-size: 0.82em; opacity: 0.65; font-feature-settings: "tnum"; }
+.message-row.unread .date { color: @df_b; opacity: 1; font-weight: 700; }
+.unread-dot {
+  min-width: 8px; min-height: 8px; border-radius: 999px;
+  background-image: linear-gradient(120deg, @df_a, @df_c);
+  box-shadow: 0 0 8px alpha(@df_b, 0.8);
+}
+.account-stripe { min-width: 4px; border-radius: 4px; }
+.star-on { color: #f5c211; }
+
+.reader-subject { font-size: 1.6em; font-weight: 800; }
+.reader-card {
+  border-radius: 16px;
+  background: alpha(@card_bg_color, 0.9);
+  box-shadow: 0 1px 3px alpha(black, 0.12);
+}
+.paper {
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 1px 4px alpha(black, 0.15);
+}
+.attachment-chip {
+  border-radius: 12px;
+  padding: 6px 12px;
+}
+.provider-card {
+  border-radius: 16px;
+  padding: 0;
+  min-width: 190px;
+  transition: box-shadow 200ms ease, transform 150ms ease;
+}
+.provider-card:hover { box-shadow: 0 4px 18px alpha(@df_b, 0.35); }
+.provider-badge {
+  border-radius: 14px;
+  min-width: 44px;
+  min-height: 44px;
+  color: white;
+}
+.provider-badge image { color: white; -gtk-icon-size: 22px; }
+.soft-hint { opacity: 0.7; font-size: 0.92em; }
+.big-pill {
+  border-radius: 999px;
+  padding: 10px 26px;
+  font-weight: 700;
+}
+.gradient-pill {
+  background-image: linear-gradient(120deg, @df_a, @df_b 55%, @df_c);
+  color: white;
+  box-shadow: 0 4px 16px alpha(@df_b, 0.45);
+}
+.compose-body {
+  font-size: 1.05em;
+  padding: 0;
+}
+.paper.dark-paper {
+  background: #242428;
+  box-shadow: 0 0 0 1px alpha(white, 0.08);
+}
+
+/* 1.1: conversations, filters, quick actions, bulk, rules, editor */
+.thread-count {
+  font-size: 0.75em; font-weight: 700; padding: 0 7px; border-radius: 99px; min-height: 16px;
+  background: alpha(currentColor, 0.10);
+}
+.message-row.unread .thread-count { background: alpha(@df_b, 0.18); color: @df_b; }
+.quick-actions { margin: -6px -4px -6px 0; }
+.quick-btn { min-width: 26px; min-height: 26px; padding: 2px; }
+.quick-btn:hover { background: alpha(@df_b, 0.16); color: @df_b; }
+.pick-check check { min-width: 18px; min-height: 18px; border-radius: 6px; }
+.pick-check check:checked { background-image: linear-gradient(120deg, @df_a, @df_b); color: white; }
+.filter-chips { border-bottom: 1px solid alpha(currentColor, 0.07); }
+.filter-chip {
+  border-radius: 99px; padding: 2px 12px; min-height: 26px; font-size: 0.9em; font-weight: 600;
+  background: alpha(currentColor, 0.06);
+}
+.filter-chip:checked {
+  background-image: linear-gradient(120deg, @df_a, @df_b); color: white;
+  box-shadow: 0 2px 10px alpha(@df_b, 0.35);
+}
+.drag-chip {
+  padding: 6px 14px; border-radius: 99px; color: white; font-weight: 700;
+  background-image: linear-gradient(120deg, @df_a, @df_b);
+  box-shadow: 0 4px 16px alpha(@df_b, 0.45);
+}
+row.drop-hover { background: alpha(@df_b, 0.20); box-shadow: inset 0 0 0 2px alpha(@df_b, 0.6); border-radius: 8px; }
+.thread-card {
+  padding: 8px 10px; border-radius: 12px; background: alpha(currentColor, 0.045);
+  border: 1px solid alpha(currentColor, 0.06);
+}
+.thread-card:hover { background: alpha(@df_b, 0.10); border-color: alpha(@df_b, 0.25); }
+.thread-card.unread .heading { color: @df_b; }
+.thread-newer { font-size: 0.75em; font-weight: 700; color: @df_b; }
+.thread-more { padding: 2px 6px; }
+.bulk-icon { color: @df_b; -gtk-icon-shadow: 0 0 18px alpha(@df_b, 0.45); }
+.bulk-button { padding: 10px 16px; border-radius: 14px; min-width: 130px; }
+.bulk-button:not(.destructive-action):hover { background: alpha(@df_b, 0.14); }
+.editor-card { padding: 0; }
+.format-bar button { min-width: 30px; min-height: 30px; border-radius: 8px; }
+.format-bar button:checked,
+.format-bar button:checked:hover {
+  background-image: linear-gradient(120deg, @df_a, @df_b); color: white;
+  box-shadow: 0 2px 8px alpha(@df_b, 0.4);
+}
+.swatch { padding: 0; border: 1px solid alpha(currentColor, 0.15); }
+
+/* 1.2: big labelled buttons */
+.ribbon { padding: 4px 6px; border-bottom: 1px solid alpha(currentColor, 0.07); }
+.ribbon-button {
+  padding: 6px 12px; border-radius: 10px; min-height: 34px; font-weight: 600;
+  transition: background 120ms ease, transform 80ms ease;
+}
+.ribbon-button:hover { background: alpha(@df_b, 0.14); color: @df_b; }
+.ribbon-button:active { transform: scale(0.97); }
+.ribbon-button.destructive-action:hover { background: alpha(@error_color, 0.16); color: @error_color; }
+.ribbon-button:disabled { opacity: 0.4; }
+.ribbon separator { margin: 6px 4px; opacity: 0.5; }
+
+/* spam marks */
+.spam-chip { font-size: 0.75em; font-weight: 800; padding: 1px 7px; border-radius: 999px; }
+.spam-chip.spam { background: alpha(@error_color, 0.18); color: @error_color; }
+.spam-chip.suspect { background: alpha(@warning_color, 0.22); color: @warning_color; }
+.spam-warning {
+  margin: 10px 14px 0; padding: 12px 14px; border-radius: 14px;
+  background: alpha(@warning_color, 0.14); border: 1px solid alpha(@warning_color, 0.35);
+}
+.spam-warning.spam { background: alpha(@error_color, 0.12); border-color: alpha(@error_color, 0.35); }
+.spam-warning .title { font-weight: 800; }
+
+/* folder column you can drag wider */
+.folders-pane, .sidebar-pane { min-width: 0; }
+.folder-list row { padding-left: 10px; padding-right: 8px; }
+paned.side-split > separator { min-width: 6px; background: transparent; border-right: 1px solid alpha(currentColor, 0.08); }
+paned.side-split > separator:hover { background: alpha(@df_b, 0.25); }
+.ribbon > flowboxchild { padding: 0; border-radius: 10px; }
+.ribbon > flowboxchild:hover, .ribbon > flowboxchild:focus { background: none; outline: none; }
+.ribbon > flowboxchild > separator { min-height: 22px; margin: 6px 4px; }
+menubutton.ribbon-button { padding: 0; }
+menubutton.ribbon-button > button { padding: 6px 12px; border-radius: 10px; min-height: 34px; font-weight: 600; }
+menubutton.ribbon-button > button:hover { background: alpha(@df_b, 0.14); color: @df_b; }
+
+/* 1.3: read and unread at a glance */
+.message-row { border-radius: 12px; border-left: 4px solid transparent; transition: background 150ms ease; }
+.message-row .sender, .message-row .subject { font-weight: 400; }
+.message-row:not(.unread) .sender { opacity: 0.78; }
+.message-row:not(.unread) .subject { opacity: 0.70; }
+.message-row:not(.unread) .snippet { opacity: 0.50; }
+.message-row.unread {
+  background: alpha(@df_b, 0.09);
+  border-left-color: @df_b;
+}
+.message-row.unread .sender { font-weight: 800; opacity: 1; }
+.message-row.unread .subject { font-weight: 700; opacity: 1; }
+.message-row.unread .snippet { opacity: 0.80; }
+.unread-dot { min-width: 11px; min-height: 11px; }
+.new-chip {
+  font-size: 0.72em; font-weight: 800; padding: 1px 8px; border-radius: 999px;
+  background: @df_b; color: white; letter-spacing: 0.03em;
+}
+
+/* 1.3: writing window */
+.small-pill { padding: 2px 12px; min-height: 26px; font-weight: 600; }
+.attach-area { padding: 10px 12px; border-radius: 14px; background: alpha(@df_b, 0.06); }
+.attachment-chip { padding: 8px 10px 8px 12px; }
+.size-warning { color: @warning_color; font-weight: 600; }
+.ribbon-button.destructive-action-hover:hover { background: alpha(@error_color, 0.16); color: @error_color; }
+.ribbon-button.suggested-action { padding-left: 18px; padding-right: 18px; }
+.format-bar .format-button { padding: 4px 10px; min-height: 30px; border-radius: 8px; font-weight: 600; }
+.format-bar menubutton.format-button > button { padding: 4px 10px; min-height: 30px; border-radius: 8px; font-weight: 600; }
+.format-bar separator { margin: 4px 4px; opacity: 0.5; }
+.menu-line { padding: 8px 12px; }
+
+/* Windows: the message view and editor built on GTK's own text box (no web engine there) */
+textview.html-view, textview.html-view text { background: transparent; }
+textview.html-view.paper-light, textview.html-view.paper-light text { color: #1e1e22; }
+textview.html-view.dark, textview.html-view.dark text { color: #e8e8ea; }
+textview.html-view { font-size: 1.04em; }
+textview.native-editor text selection, textview.html-view text selection { background: alpha(#3584e4, 0.35); }
+
+/* 1.4: Appearance swatches */
+.accent-swatch { min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px;
+  box-shadow: inset 0 0 0 1px alpha(black, 0.15); }
+.accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px currentColor; }
+.compact-list .message-row { padding-top: 4px; padding-bottom: 4px; }
+
+/* 1.4.0: the arrow on a mailbox card */
+.account-chevron { min-width: 26px; min-height: 26px; border-radius: 99px; opacity: 0.75; }
+.account-chevron:hover { background: alpha(currentColor, 0.10); opacity: 1; }
+
+/* 1.4.0: sender check and risky attachments */
+.sender-badge { font-size: 0.8em; font-weight: 700; padding: 1px 8px; border-radius: 99px; }
+.sender-badge.verified { color: #1a7f45; background: alpha(#2ec27e, 0.16); }
+.sender-badge.unverified { color: #b54708; background: alpha(#f6a623, 0.20); }
+.attachment-chip.risky { box-shadow: inset 0 0 0 2px alpha(#e01b24, 0.55); }
+.attachment-chip .risk-icon { color: #e01b24; }
+.risk-text { color: #c01c28; font-size: 0.9em; margin: 4px 6px 6px 6px; }
+
+/* 1.4.2: on/off buttons are clearly ON: filled in colour with a tick */
+.ribbon-toggle:checked,
+.ribbon-toggle:checked:hover {
+  background-image: linear-gradient(120deg, @df_a, @df_b); color: white;
+  box-shadow: 0 2px 10px alpha(@df_b, 0.45);
+}
+.ribbon-toggle:checked image { color: white; }
+
+/* 1.4.8: light avatars in the message list (one label each, much quicker than a full avatar) */
+.light-avatar { border-radius: 999px; color: white; font-weight: 700; padding: 0; }
+.light-avatar.big { font-size: 15px; }
+.light-avatar.small { font-size: 12px; }
+.light-avatar.avatar-c1 { background-color: #3584e4; }
+.light-avatar.avatar-c2 { background-color: #2190a4; }
+.light-avatar.avatar-c3 { background-color: #3a944a; }
+.light-avatar.avatar-c4 { background-color: #c88800; color: #241f31; }
+.light-avatar.avatar-c5 { background-color: #ed5b00; }
+.light-avatar.avatar-c6 { background-color: #e62d42; }
+.light-avatar.avatar-c7 { background-color: #d56199; }
+.light-avatar.avatar-c8 { background-color: #9141ac; }
+.light-avatar.avatar-c9 { background-color: #6f8396; }
+.light-avatar.avatar-c10 { background-color: #865e3c; }
+.light-avatar.avatar-c11 { background-color: #6a4ff0; }
+.light-avatar.avatar-c12 { background-color: #1c71d8; }
+.light-avatar.avatar-c13 { background-color: #26a269; }
+.light-avatar.avatar-c14 { background-color: #b03fd6; }

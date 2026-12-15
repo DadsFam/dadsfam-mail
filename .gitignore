@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.rpm
+*.pkg.tar.zst
+*.exe
+*.tar.gz
+SHA256SUMS
+build/
+out/
+stage/

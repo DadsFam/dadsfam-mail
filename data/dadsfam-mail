@@ -1,0 +1,4 @@
+#!/bin/sh
+# DadsFam Mail launcher
+APPDIR="@APPDIR@"
+exec python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from dadsfam_mail.app import main; sys.exit(main())' "$APPDIR" "$@"

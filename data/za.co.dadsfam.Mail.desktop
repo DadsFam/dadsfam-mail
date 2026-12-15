@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=DadsFam Mail
+GenericName=Email
+Comment=All your mailboxes in one place
+Exec=dadsfam-mail %u
+Icon=za.co.dadsfam.Mail
+Terminal=false
+Categories=Network;Email;GTK;GNOME;
+Keywords=mail;email;inbox;imap;gmail;outlook;
+MimeType=x-scheme-handler/mailto;
+StartupNotify=true
+StartupWMClass=za.co.dadsfam.Mail
+DBusActivatable=false

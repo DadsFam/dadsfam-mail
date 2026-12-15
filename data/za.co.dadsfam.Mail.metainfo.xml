@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>za.co.dadsfam.Mail</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>DadsFam Mail</name>
+  <summary>All your mailboxes in one place</summary>
+  <description><p>A private, simple email app for several mailboxes at once, with one inbox for all of them.</p></description>
+  <launchable type="desktop-id">za.co.dadsfam.Mail.desktop</launchable>
+  <developer id="za.co.dadsfam"><name>DadsFam</name></developer>
+  <url type="homepage">https://github.com/DadsFam/dadsfam-mail</url>
+  <url type="bugtracker">https://github.com/DadsFam/dadsfam-mail/issues</url>
+  <releases><release version="1.5.1" date="2026-12-14"/><release version="1.5.0" date="2026-12-14"/><release version="1.4.9" date="2026-12-13"/><release version="1.4.8" date="2026-12-13"/><release version="1.4.7" date="2026-12-13"/><release version="1.4.6" date="2026-12-13"/><release version="1.4.5" date="2026-12-13"/>
+    <release version="1.4.4" date="2026-12-13"/>
+    <release version="1.4.3" date="2026-12-13"/>
+    <release version="1.4.2" date="2026-12-13"/>
+    <release version="1.4.1" date="2026-12-12"/>
+    <release version="1.4.0" date="2026-12-12"/>
+    <release version="1.3.4" date="2026-12-12"/>
+    <release version="1.3.3" date="2026-12-12"/>
+    <release version="1.3.2" date="2026-12-12"/><release version="1.3.1" date="2026-12-12"/><release version="1.3.0" date="2026-12-12"/><release version="1.2.0" date="2026-12-12"/><release version="1.1.0" date="2026-12-12"/><release version="1.0.0" date="2026-12-11"/></releases>
+  <content_rating type="oars-1.1"/>
+</component>

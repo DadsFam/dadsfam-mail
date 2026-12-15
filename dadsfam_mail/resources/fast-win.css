@@ -1,0 +1,16 @@
+/* Loaded only when Windows draws with the graphics card (Fast drawing).
+   GTK's Windows support paints the see-through edge of a window (its soft shadow and the bits
+   outside its rounded corners) black there, which showed as a square black frame around the
+   message window. So windows and pop-up menus get square corners and no outer shadow. */
+window.csd, window.csd:backdrop, window.csd.maximized, window.csd.fullscreen, window.csd.tiled,
+window.csd.dialog, window.solid-csd, window.background {
+  box-shadow: none;
+  border-radius: 0;
+  margin: 0;
+  outline: none;
+}
+window.csd headerbar, window.csd .titlebar, window.csd > .top-bar { border-radius: 0; }
+popover > contents, popover.background > contents, popover.menu > contents {
+  box-shadow: none;
+  border-radius: 0;
+}
