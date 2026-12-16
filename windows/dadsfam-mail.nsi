@@ -1,6 +1,6 @@
 ; DadsFam Mail for Windows 11 - installer
 ; Installs for the signed-in Windows user only, so it never asks for an administrator password.
-; Build on Linux:  makensis -DVERSION=1.7.0 -DSTAGE=/path/to/stage -DOUTFILE=DadsFam-Mail-Setup-1.7.0.exe dadsfam-mail.nsi
+; Build on Linux:  makensis -DVERSION=2.0.0 -DSTAGE=/path/to/stage -DOUTFILE=DadsFam-Mail-Setup-2.0.0.exe dadsfam-mail.nsi
 ; DadsFam Mail updates itself by running this installer with /S (silent): it closes the app,
 ; replaces the program files and opens the app again.
 
@@ -13,7 +13,7 @@ RequestExecutionLevel user
 
 !define APPNAME "DadsFam Mail"
 !ifndef VERSION
-  !define VERSION "1.7.0"
+  !define VERSION "2.0.0"
 !endif
 !define PUBLISHER "DadsFam"
 !define EXE "DadsFam Mail.exe"
@@ -96,6 +96,35 @@ FunctionEnd
     Delete "$APPDATA\DadsFam Mail\drawing-trial"
   ${EndIf}
   Sleep 500
+  ; Versions up to 1.7.0 left a helper running (gdbus.exe) that goes by itself a few seconds after the app. Its files
+  ; can't be replaced before that, and other programs may be using it, so it isn't closed by force.
+  StrCpy $1 0
+  ${DoWhile} $1 < 40
+    ClearErrors
+    Delete "$INSTDIR\Library\bin\gdbus.exe"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    Sleep 250
+  ${Loop}
+!macroend
+
+; A file that's still in use can't be overwritten, but Windows lets it be moved out of the way.
+!macro MoveAway WHERE
+  FindFirst $2 $3 "${WHERE}\*.*"
+  ${DoWhile} $3 != ""
+    ${If} $3 != "."
+    ${AndIf} $3 != ".."
+    ${AndIfNot} ${FileExists} "${WHERE}\$3\*.*"
+      CreateDirectory "$INSTDIR\old"
+      GetTempFileName $4 "$INSTDIR\old"
+      Delete "$4"
+      Rename "${WHERE}\$3" "$4"
+    ${EndIf}
+    FindNext $2 $3
+  ${Loop}
+  FindClose $2
 !macroend
 
 Section "Install"
@@ -107,9 +136,11 @@ Section "Install"
   DetailPrint "Copying ${APPNAME}…"
   SetDetailsPrint none
   ; an update replaces the program files completely; your settings and mail are kept elsewhere
+  RMDir /r "$INSTDIR\old"
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\lib"
   RMDir /r "$INSTDIR\Library"
+  !insertmacro MoveAway "$INSTDIR\Library\bin"
   SetOutPath "$INSTDIR"
   File /r "${STAGE}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall ${APPNAME}.exe"
@@ -186,6 +217,7 @@ Section "Uninstall"
     RMDir /r "$INSTDIR\lib"
     RMDir /r "$INSTDIR\Library"
     RMDir /r "$INSTDIR\licenses"
+    RMDir /r "$INSTDIR\old"
     Delete "$INSTDIR\*.dll"
     Delete "$INSTDIR\*._pth"
     Delete "$INSTDIR\${EXE}"

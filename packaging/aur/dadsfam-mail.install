@@ -1,0 +1,27 @@
+# The app's folder can't be written to later, and without these files Python prepares them again at each start.
+# They're made here and not in the package: pacman refuses a package when one of its files is already there.
+_prepare() {
+  python -I -m compileall -q /usr/share/dadsfam-mail >/dev/null 2>&1 || true
+}
+
+_clear() {
+  find /usr/share/dadsfam-mail -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+}
+
+post_install() {
+  _prepare
+  echo "  DadsFam Mail is installed. Open it from your applications menu (Internet > DadsFam Mail)."
+}
+
+pre_upgrade() {
+  _clear
+}
+
+post_upgrade() {
+  _prepare
+  echo "  DadsFam Mail is updated. If it's open, it asks to start again in the new version."
+}
+
+pre_remove() {
+  _clear
+}

@@ -1,29 +1,16 @@
-"""The message editor used where WebKitGTK is missing (Windows).
+"""The message editor where there's no web engine (Windows), made from GTK's own text box.
 
-It looks and works like the WebKit editor: the same big toolbar (bold, italic, underline,
-size and colour, bullets, numbers, quote, link, picture, plain text, undo, redo), and it
-gives back the same kind of simple HTML, so mail goes out formatted just the same.
-"""
+It has the same buttons as the one on Linux (editor.FormatBar) and gives back the same simple HTML."""
 import base64
 import html as _html
-import mimetypes
-import os
 import re
 from html.parser import HTMLParser
 
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, GLib, GObject, Gtk, Pango
 
-
-
-class _EditorModule:
-    """The editor module, looked up when first used (it imports this file itself)."""
-
-    def __getattr__(self, name):
-        from .. import editor
-        return getattr(editor, name)
-
-
-_ed = _EditorModule()
+from .. import appearance, editor as E
+from ..clean import FONTS, html_to_plain, sanitize, text_to_html
+from ..widgets import Item, Menu
 
 CHAR_TAGS = ("bold", "italic", "underline", "strike")
 SIZES = {"size-small": 0.82, "size-large": 1.3, "size-huge": 1.7}
@@ -32,7 +19,6 @@ FONT_SIZE = {"1": "size-small", "2": "size-small", "4": "size-large", "5": "size
              "6": "size-huge", "7": "size-huge"}
 PARA_TAGS = ("quote", "li-ul", "li-ol", "sig")
 PREFIX = "li-prefix"
-DEFAULT_COLOUR = "#1e1e1e"
 MAX_SHOW_WIDTH = 560
 SKIP = {"script", "style", "head", "title", "noscript", "template", "svg", "math", "object", "embed",
         "iframe", "select", "textarea", "button", "form"}
@@ -55,6 +41,12 @@ def _colour_hex(value):
     return names.get(v)
 
 
+def _no_colour(c):
+    """Plain black stays "no colour", so it can be read in the dark look too; nearly white words can't be read at all
+    without the dark block they came from."""
+    return appearance.light_of(c) < 0.03 or appearance.contrast(c, "#ffffff") < 1.9
+
+
 def _style(attrs):
     out = {}
     for part in (attrs.get("style") or "").split(";"):
@@ -69,7 +61,7 @@ class _Line:
 
     def __init__(self, para):
         self.para = para          # set of paragraph tag names
-        self.runs = []            # (text, frozenset(char tags)) or ("￼", data_uri, alt)
+        self.runs = []            # (text, frozenset(char tags)) or ("\ufffc", data_uri, alt, width)
 
 
 class _Reader(HTMLParser):
@@ -86,6 +78,8 @@ class _Reader(HTMLParser):
         self.in_li = 0
         self.pre = 0
         self.space = False
+        self.rows = []            # how many lines there were when each open table row began
+        self.cells = []           # for each open cell: [nothing in it yet, a new line when more follows]
 
     def _para(self):
         p = set()
@@ -117,6 +111,26 @@ class _Reader(HTMLParser):
             self.lines.append(_Line(self._para()))
         self.space = False
 
+    # A row of a table stays on one line, also when its cells hold paragraphs (Word writes them like that).
+    def _open_line(self):
+        if self.cells:
+            if self.cells[-1][0]:
+                return
+            self.cells[-1][1] = False
+        self._newline()
+
+    def _close_line(self):
+        if not self.cells:
+            self._newline()
+        elif not self.cells[-1][0]:
+            self.cells[-1][1] = True
+
+    def _content(self):
+        if self.cells and self.cells[-1][1]:
+            self._newline()
+        for c in self.cells:
+            c[:] = False, False
+
     def handle_starttag(self, tag, attrs):
         a = {k.lower(): (v or "") for k, v in attrs}
         if self.skip:
@@ -126,6 +140,8 @@ class _Reader(HTMLParser):
         if tag in SKIP or _style(a).get("display") == "none":
             self.skip = 1
             return
+        if tag in ("br", "img", "hr"):
+            self._content()
         if tag == "br":
             self._newline(force=True)
             return
@@ -135,16 +151,25 @@ class _Reader(HTMLParser):
             self._newline()
             return
         if tag == "img":
-            src = a.get("src", "")
-            if src.lower().startswith("data:image/") and ";base64," in src.lower():
-                self._cur().runs.append(("￼", src, a.get("alt", "")))
+            src = a.get("data-far") or a.get("src", "")
+            if src[:40].lower().startswith(("http://", "https://")) or \
+                    (src[:40].lower().startswith("data:image/") and ";base64," in src[:60].lower()):
+                w = re.match(r"\d+", a.get("width", ""))
+                self._cur().runs.append(("\ufffc", src, a.get("alt", ""), int(w.group()) if w else 0))
             elif a.get("alt", "").strip():
                 self._cur().runs.append((f"[{a['alt'].strip()[:60]}]", self._chars()))
             return
-        if tag in BLOCK or tag == "li" or tag in ("tr",):
-            self._newline()
-        if tag in ("td", "th") and self.lines[-1].runs:
-            self._cur().runs.append(("    ", self._chars()))
+        if tag in BLOCK or tag in ("li", "tr"):
+            self._open_line()
+        if tag == "tr":
+            self.rows.append(len(self.lines))
+        elif tag in ("td", "th"):
+            if self.lines[-1].runs:
+                if self.rows and len(self.lines) > self.rows[-1]:          # the cell before took several lines
+                    self._newline()
+                else:
+                    self._cur().runs.append(("    ", self._chars()))
+            self.cells.append([True, False])
         st = _style(a)
         chars = set()
         if tag in ("b", "strong", "h1", "h2", "h3", "h4", "th"):
@@ -166,7 +191,7 @@ class _Reader(HTMLParser):
             if sz:
                 chars.add(sz)
             col = _colour_hex(a.get("color"))
-            if col:
+            if col and not _no_colour(col):
                 chars.add("colour:" + col)
         fw = st.get("font-weight", "")
         if fw in ("bold", "bolder") or (fw.isdigit() and int(fw) >= 600):
@@ -187,8 +212,13 @@ class _Reader(HTMLParser):
             elif px >= 18:
                 chars.add("size-large")
         col = _colour_hex(st.get("color"))
-        if col:
+        if col and not _no_colour(col):
             chars.add("colour:" + col)
+        mark = _colour_hex(st.get("background-color") or st.get("background"))
+        if tag == "mark":
+            mark = mark or "#fff3a3"
+        if mark and tag in ("span", "font", "mark", "b", "i", "u", "strong", "em") and mark != "#ffffff":
+            chars.add("marker:" + mark)
         if tag == "a":
             href = a.get("href", "").strip()
             if re.match(r"^(https?:|mailto:)", href, re.I):
@@ -235,14 +265,19 @@ class _Reader(HTMLParser):
                 self.in_li = max(0, self.in_li - 1)
             if t == "pre":
                 self.pre = max(0, self.pre - 1)
+            if t in ("td", "th") and self.cells:
+                self.cells.pop()
+            elif t == "tr" and self.rows:
+                self.rows.pop()
         del self.stack[idx:]
         if tag in BLOCK or tag in ("li", "tr"):
-            self._newline()
+            self._close_line()
 
     def handle_data(self, data):
         if self.skip or not data:
             return
         if self.pre:
+            self._content()
             parts = data.split("\n")
             for i, part in enumerate(parts):
                 if i:
@@ -255,6 +290,7 @@ class _Reader(HTMLParser):
             if self.lines[-1].runs:
                 self.space = True
             return
+        self._content()
         line = self._cur()
         if not line.runs:
             text = text.lstrip()
@@ -266,47 +302,40 @@ class _Reader(HTMLParser):
         if text:
             line.runs.append((text, self._chars()))
 
-    def result(self):
+    def result(self, keep_last=False):
         lines = self.lines
         while lines and not lines[-1].runs and len(lines) > 1:
             lines.pop()
+        if keep_last:
+            lines.append(_Line(set()))
         return lines
 
 
-def _tool(icon, tip, toggle=False, text=None):
-    return _ed._tool(icon, tip, toggle=toggle, text=text)
-
-
 class NativeEditor(Gtk.Box):
+    __gtype_name__ = "DfmNativeEditor"
     __gsignals__ = {
         "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "files-dropped": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
         "notice": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
-    PICTURE_LIMIT = 8 * 1024 * 1024
+    native = rich = True
+    spell_supported = spellcheck = False
 
-    def __init__(self):
+    def __init__(self, small=False, hint="Write your message…", bar=True):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.add_css_class("rich-editor")
-        self.rich = True
-        self.native = True
-        self.spell_supported = False
-        self.spellcheck = False
-        self._toggles = {}
         self._typing = set()          # character tags the next typed letters get
         self._mark_offset = -1        # where the cursor was when _typing was last worked out
         self._busy = 0                # >0 while the editor itself changes the text
-        self._pictures = {}           # texture -> (data uri, alt)
+        self._pictures = {}           # texture -> [data uri, alt, width shown]
         self._links = {}              # tag name -> address
-        self._colours = {}            # tag name -> hex
-
-        self.append(self._toolbar())
-        self.append(Gtk.Separator())
-        self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, vexpand=True, hexpand=True,
-                                 accepts_tab=False, top_margin=16, bottom_margin=40, left_margin=18,
-                                 right_margin=18, pixels_below_lines=2)
-        self.text.add_css_class("compose-body")
+        self.small = small
+        self.bar = E.FormatBar(self, small) if bar else None
+        if self.bar is not None:
+            self.append(self.bar)
+        side, top = (14, 12) if small else (20, 14)
+        self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, vexpand=True, hexpand=True, accepts_tab=False, top_margin=top,
+                                 bottom_margin=12 if small else 30, left_margin=side, right_margin=side, pixels_below_lines=2)
         self.text.add_css_class("native-editor")
+        self.text.update_property([Gtk.AccessibleProperty.LABEL], ["Your message"])
         self.buf = self.text.get_buffer()
         self.buf.set_enable_undo(True)
         self._make_tags()
@@ -314,16 +343,17 @@ class NativeEditor(Gtk.Box):
         self.buf.connect_after("insert-text", self._after_insert)
         self.buf.connect("changed", self._on_changed)
         self.buf.connect("mark-set", self._on_mark)
+        self.buf.connect("paste-done", lambda *_: self._renumber())
 
-        self.hint = Gtk.Label(label="Write your message…", xalign=0, yalign=0, can_target=False,
-                              halign=Gtk.Align.START, valign=Gtk.Align.START, margin_start=20, margin_top=16)
-        self.hint.add_css_class("dim-label")
+        self.hint = Gtk.Label(label=hint, xalign=0, yalign=0, can_target=False, halign=Gtk.Align.START, valign=Gtk.Align.START,
+                              margin_start=side, margin_top=top)
+        self.hint.add_css_class("dim")
         scroller = Gtk.ScrolledWindow(vexpand=True, hexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroller.set_child(self.text)
         overlay = Gtk.Overlay()
         overlay.set_child(scroller)
         overlay.add_overlay(self.hint)
-        overlay.set_size_request(-1, 380)
+        overlay.set_size_request(-1, 110 if small else 150)
         self.append(overlay)
 
         keys = Gtk.EventControllerKey()
@@ -333,12 +363,11 @@ class NativeEditor(Gtk.Box):
         click = Gtk.GestureClick(button=1)
         click.connect("released", self._on_click)
         self.text.add_controller(click)
-
-        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        drop.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        drop.connect("drop", self._on_drop)
-        self.add_controller(drop)
-        self._after_load = []
+        right = Gtk.GestureClick(button=3)
+        right.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        right.connect("pressed", self._on_right_click)
+        self.text.add_controller(right)
+        self.restyle()
 
     # ---------- setup ----------
     def _make_tags(self):
@@ -349,100 +378,51 @@ class NativeEditor(Gtk.Box):
         b.create_tag("strike", strikethrough=True)
         for name, scale in SIZES.items():
             b.create_tag(name, scale=scale)
-        b.create_tag("quote", left_margin=40, foreground="#77767b", pixels_above_lines=1)
-        b.create_tag("li-ul", left_margin=40)
-        b.create_tag("li-ol", left_margin=40)
-        b.create_tag("sig", foreground="#77767b")
-        b.create_tag(PREFIX, editable=False, foreground="#5e5c64")
-        b.create_tag("link-look", foreground="#3584e4", underline=Pango.Underline.SINGLE)
+        b.create_tag("quote", left_margin=42, pixels_above_lines=1)
+        b.create_tag("li-ul", left_margin=42)
+        b.create_tag("li-ol", left_margin=42)
+        b.create_tag("sig")
+        b.create_tag(PREFIX, editable=False)
+        b.create_tag("link-look", underline=Pango.Underline.SINGLE)
 
-    def _toolbar(self):
-        from ..widgets import WrapBox
-        bar = WrapBox(spacing=2, row_spacing=2, margin_start=8, margin_end=8, margin_top=6, margin_bottom=6)
-        bar.add_css_class("format-bar")
-        for cmd, icon, text, tip in (("bold", "format-text-bold-symbolic", "Bold", "Bold (Ctrl+B)"),
-                                     ("italic", "format-text-italic-symbolic", "Italic", "Italic (Ctrl+I)"),
-                                     ("underline", "format-text-underline-symbolic", "Underline",
-                                      "Underline (Ctrl+U)")):
-            btn = _tool(icon, tip, toggle=True, text=text)
-            btn.connect("clicked", self._toggle_clicked, cmd)
-            self._toggles[cmd] = btn
-            bar.append(btn)
-        bar.append(self._text_menu())
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        for cmd, icon, text, tip in (("insertUnorderedList", "view-list-bullet-symbolic", "Bullets", "Bullet list"),
-                                     ("insertOrderedList", "view-list-ordered-symbolic", "Numbers",
-                                      "Numbered list")):
-            btn = _tool(icon, tip, toggle=True, text=text)
-            btn.connect("clicked", self._toggle_clicked, cmd)
-            self._toggles[cmd] = btn
-            bar.append(btn)
-        q = _tool("format-indent-more-symbolic", "Show these lines as a quote", text="Quote")
-        q.connect("clicked", lambda *_: self.exec("formatBlock", "blockquote"))
-        bar.append(q)
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        link = _tool("insert-link-symbolic", "Add a link (Ctrl+K)", text="Link")
-        link.connect("clicked", lambda *_: self.ask_link())
-        bar.append(link)
-        pic = _tool("insert-image-symbolic", "Put a picture inside the message", text="Picture")
-        pic.connect("clicked", lambda *_: self.pick_picture())
-        self.picture_btn = pic
-        bar.append(pic)
-        clear = _tool("edit-clear-all-symbolic", "Take bold, colours, sizes, lists and quotes off the selected words",
-                      text="Plain text")
-        clear.connect("clicked", lambda *_: self.exec("removeFormat"))
-        bar.append(clear)
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        undo = _tool("edit-undo-symbolic", "Undo (Ctrl+Z)", text="Undo")
-        undo.connect("clicked", lambda *_: self.exec("undo"))
-        bar.append(undo)
-        redo = _tool("edit-redo-symbolic", "Redo (Ctrl+Y)", text="Redo")
-        redo.connect("clicked", lambda *_: self.exec("redo"))
-        bar.append(redo)
-        return bar
+    def restyle(self):
+        """The colours of now: light, dark, or another main colour."""
+        from ..ui_util import app_config
+        p = appearance.palette(app_config("accent") or "", appearance.is_dark())
+        table = self.buf.get_tag_table()
+        for name, c in (("quote", p["muted"]), ("sig", p["muted"]), (PREFIX, p["muted"]), ("link-look", p["accent_text"])):
+            table.lookup(name).set_property("foreground", c)
+        self.dark = appearance.is_dark()
+        for name in self.buf_tag_names():
+            if name.startswith("colour:"):
+                table.lookup(name).set_property("foreground", self._shown_colour(name[7:]))
+            elif name.startswith("marker:") and self.dark:
+                table.lookup(name).set_property("foreground", "#1b1b24")
+        family = FONTS.get(app_config("write_font") or "", FONTS[""])[1].split(",")[0].strip("'")
+        size = int(app_config("write_size") or 15)
+        attrs = f"textview.native-editor {{ font-family: \"{family}\", \"Segoe UI\", sans-serif; font-size: {size / 14.67:.3f}em; }}"
+        if getattr(self, "_font", None) is None:
+            self._font = Gtk.CssProvider()
+            self.text.get_style_context().add_provider(self._font, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 5)
+        self._font.load_from_string(attrs) if hasattr(self._font, "load_from_string") else self._font.load_from_data(attrs, -1)
 
-    def _text_menu(self):
-        btn = Gtk.MenuButton(tooltip_text="Make words bigger, smaller or a different colour",
-                             always_show_arrow=True)
-        btn.set_child(Adw.ButtonContent(icon_name="format-text-rich-symbolic", label="Size and colour"))
-        btn.add_css_class("flat")
-        btn.add_css_class("format-button")
-        btn.set_focusable(False)
-        pop = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=10, margin_end=10,
-                      margin_top=10, margin_bottom=10)
-        box.append(Gtk.Label(label="Text size", xalign=0, css_classes=["heading"]))
-        sizes = Gtk.Box(spacing=4, homogeneous=True)
-        for text, val in (("Small", "2"), ("Normal", "3"), ("Large", "5"), ("Huge", "6")):
-            b = Gtk.Button(label=text)
-            b.add_css_class("flat")
-            b.connect("clicked", lambda _b, v=val: (pop.popdown(), self.exec("fontSize", v)))
-            sizes.append(b)
-        box.append(sizes)
-        box.append(Gtk.Label(label="Colour", xalign=0, css_classes=["heading"]))
-        colours = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
-        for c, cname in (("#1e1e1e", "Normal colour"), ("#c01c28", "Red"), ("#e66100", "Orange"),
-                         ("#c88800", "Yellow"), ("#26a269", "Green"), ("#1c71d8", "Blue"), ("#813d9c", "Purple"),
-                         ("#77767b", "Grey")):
-            b = Gtk.Button(tooltip_text=cname, width_request=30, height_request=30)
-            b.add_css_class("swatch")
-            b.add_css_class("circular")
-            prov = Gtk.CssProvider()
-            prov.load_from_string(f"button.swatch {{ background: {c}; min-width: 26px; min-height: 26px; }}")
-            b.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-            b.connect("clicked", lambda _b, col=c: (pop.popdown(), self.exec("foreColor", col)))
-            colours.append(b)
-        box.append(colours)
-        pop.set_child(box)
-        btn.set_popover(pop)
-        return btn
+    def _shown_colour(self, c):
+        """In the dark look a dark colour is shown lighter; the mail itself keeps the one you picked."""
+        return appearance.readable(c, "#24252f", "#ffffff", 4.5) if self.dark else c
 
     # ---------- tags ----------
     def _colour_tag(self, hexval):
         name = "colour:" + hexval
         if not self.buf.get_tag_table().lookup(name):
-            self.buf.create_tag(name, foreground=hexval)
-            self._colours[name] = hexval
+            self.buf.create_tag(name, foreground=self._shown_colour(hexval))
+        return name
+
+    def _marker_tag(self, hexval):
+        name = "marker:" + hexval
+        if not self.buf.get_tag_table().lookup(name):
+            t = self.buf.create_tag(name, background=hexval)
+            if self.dark:
+                t.set_property("foreground", "#1b1b24")
         return name
 
     def _link_tag(self, url):
@@ -458,14 +438,15 @@ class NativeEditor(Gtk.Box):
         """Turn a reader key (bold, colour:#hex, link:url) into a buffer tag name."""
         if key.startswith("colour:"):
             return self._colour_tag(key[7:])
+        if key.startswith("marker:"):
+            return self._marker_tag(key[7:])
         if key.startswith("link:"):
             return self._link_tag(key[5:])
         return key
 
     @staticmethod
     def _is_char_tag(name):
-        return (name in CHAR_TAGS or name in SIZES or name.startswith("colour:") or name.startswith("link:")
-                or name == "link-look")
+        return name in CHAR_TAGS or name in SIZES or name.startswith(("colour:", "marker:", "link:")) or name == "link-look"
 
     def _char_tags_at(self, it):
         return {t.get_property("name") for t in it.get_tags()
@@ -555,13 +536,9 @@ class NativeEditor(Gtk.Box):
 
     def _sync_buttons(self):
         para = self._para_tags_of_line(self.buf.get_iter_at_mark(self.buf.get_insert()).get_line())
-        state = {"bold": "bold" in self._typing, "italic": "italic" in self._typing,
-                 "underline": "underline" in self._typing,
-                 "insertUnorderedList": "li-ul" in para, "insertOrderedList": "li-ol" in para}
-        for cmd, b in self._toggles.items():
-            b.handler_block_by_func(self._toggle_clicked)
-            b.set_active(bool(state.get(cmd)))
-            b.handler_unblock_by_func(self._toggle_clicked)
+        if self.bar is not None:
+            self.bar.show_state({"bold": "bold" in self._typing, "italic": "italic" in self._typing, "underline": "underline" in self._typing,
+                                 "insertUnorderedList": "li-ul" in para, "insertOrderedList": "li-ol" in para})
 
     def _on_changed(self, buf):
         self.hint.set_visible(buf.get_char_count() == 0)
@@ -584,6 +561,9 @@ class NativeEditor(Gtk.Box):
             return True
         if ctrl and keyval in (Gdk.KEY_y, Gdk.KEY_Y):
             self.exec("redo")
+            return True
+        if ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+            self.paste(only_words=bool(state & Gdk.ModifierType.SHIFT_MASK))
             return True
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter) and not ctrl:
             return self._enter()
@@ -801,9 +781,6 @@ class NativeEditor(Gtk.Box):
         self._sync_buttons()
         self.emit("changed")
 
-    def _toggle_clicked(self, btn, cmd):
-        self.exec(cmd)
-
     def exec(self, cmd, value=None):
         """The same commands the WebKit editor takes."""
         if cmd in CHAR_TAGS:
@@ -821,9 +798,15 @@ class NativeEditor(Gtk.Box):
             name = FONT_SIZE.get(str(value))
             self._apply_char([name] if name else [], remove_group=(lambda n: n in SIZES,))
         elif cmd == "foreColor":
-            hexval = _colour_hex(value)
-            names = [] if (not hexval or hexval == DEFAULT_COLOUR) else [self._colour_tag(hexval)]
-            self._apply_char(names, remove_group=(lambda n: n.startswith("colour:"),))
+            c = _colour_hex(value)
+            self._apply_char([self._colour_tag(c)] if c else [], remove_group=(lambda n: n.startswith("colour:"),))
+        elif cmd == "hiliteColor":
+            c = _colour_hex(value)
+            self._apply_char([self._marker_tag(c)] if c else [], remove_group=(lambda n: n.startswith("marker:"),))
+        elif cmd == "insertText":
+            self.buf.delete_selection(True, True)
+            self.buf.insert_interactive_at_cursor(value or "", -1, True)
+            self.text.grab_focus()
         elif cmd == "undo":
             if self.buf.get_can_undo():
                 self.buf.undo()
@@ -851,77 +834,137 @@ class NativeEditor(Gtk.Box):
             open_uri(url, self.get_root())
 
     def ask_link(self):
-        dlg = Adw.AlertDialog(heading="Add a link", body="Select some words first, or the address itself is used.")
-        entry = Gtk.Entry(placeholder_text="https://…", activates_default=True)
-        dlg.set_extra_child(entry)
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("add", "Add link")
-        dlg.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
-        dlg.set_default_response("add")
-        dlg.set_close_response("cancel")
         b = self.buf
         sel = b.get_selection_bounds()
-        marks = (b.create_mark(None, sel[0], True), b.create_mark(None, sel[1], False)) if sel else None
+        cur = b.get_iter_at_mark(b.get_insert())
+        url = self._link_at(sel[0] if sel else cur) or ""
+        if url:                                       # inside a link: the whole link
+            tag = b.get_tag_table().lookup(self._link_tag(url))
+            s, e = (sel[0] if sel else cur).copy(), (sel[0] if sel else cur).copy()
+            if not s.starts_tag(tag):
+                s.backward_to_tag_toggle(tag)
+            if not e.ends_tag(tag):
+                e.forward_to_tag_toggle(tag)
+            sel = (s, e)
+        s, e = sel or (cur, cur)
+        marks = b.create_mark(None, s, True), b.create_mark(None, e, False)
 
-        def done(d, res):
+        def put(words, address):
+            s, e = b.get_iter_at_mark(marks[0]), b.get_iter_at_mark(marks[1])
+            for m in marks:
+                b.delete_mark(m)
+            b.begin_user_action()
+            self._busy += 1
             try:
-                if d.choose_finish(res) != "add":
-                    return
-                url = entry.get_text().strip()
-                if not url:
-                    return
-                if "@" in url and not url.startswith(("mailto:", "http")):
-                    url = "mailto:" + url
-                elif not re.match(r"^(https?|mailto):", url, re.I):
-                    url = "https://" + url
-                tag = self._link_tag(url)
-                if marks:
-                    s, e = b.get_iter_at_mark(marks[0]), b.get_iter_at_mark(marks[1])
-                    if s.compare(e) != 0:
-                        b.apply_tag_by_name(tag, s, e)
-                        b.apply_tag_by_name("link-look", s, e)
-                        self.emit("changed")
-                        return
-                cur = b.get_iter_at_mark(b.get_insert())
-                self._busy += 1
-                try:
-                    b.insert_with_tags_by_name(cur, url, tag, "link-look")
-                    b.insert(b.get_iter_at_mark(b.get_insert()), " ")
-                finally:
-                    self._busy -= 1
-                self._typing = {n for n in self._typing if not n.startswith("link")}
-                self.emit("changed")
+                b.delete(s, e)
+                tags = [self._link_tag(address), "link-look"] if address else []
+                b.insert_with_tags_by_name(s, words, *tags)
+                if address and not url:
+                    b.insert(s, " ")
+                b.place_cursor(s)
             finally:
-                if marks:
-                    for m in marks:
-                        b.delete_mark(m)
-                self.text.grab_focus()
-        dlg.choose(self.get_root(), None, done)
+                self._busy -= 1
+                b.end_user_action()
+            self._typing = {n for n in self._typing if not n.startswith("link")}
+            self.hint.set_visible(False)
+            self.emit("changed")
+            self.text.grab_focus()
+        E.ask_for_link(self.get_root(), " ".join(b.get_text(s, e, False).split()), url, put)
+
+    # ---------- the right mouse button ----------
+    def _on_right_click(self, gesture, _n, x, y):
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        b = self.buf
+        bx, by = self.text.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        ok, it = self.text.get_iter_at_location(bx, by)
+        picture = it.get_paintable() if ok else None
+        link = self._link_at(it) if ok else None
+        some = b.get_has_selection()
+        clip = self.get_clipboard()
+
+        def size(w):
+            old = b.get_iter_at_mark(at)
+            nxt = old.copy()
+            nxt.forward_char()
+            src, alt, _w = self._pictures[picture]
+            b.begin_user_action()
+            b.delete(old, nxt)
+            if w:
+                self._insert_picture_at(old, src, alt, w)
+            b.end_user_action()
+            self.emit("changed")
+        sizes = []
+        if picture in self._pictures:
+            at = b.create_mark(None, it, True)
+            sizes = ["Picture"] + [Item(n, "image", lambda w=w: size(w)) for n, w in (("Small", 180), ("Medium", 360), ("Big", 560))] + \
+                [Item("Take it out", "trash", lambda: size(0), danger=True)]
+        if link and not some:
+            b.place_cursor(it)
+        Menu([sizes, [Item("Change the link…", "link", self.ask_link)] if link else [],
+              [Item("Cut", "cut", lambda: b.cut_clipboard(clip, True), keys="Ctrl+X", enabled=some),
+               Item("Copy", "copy", lambda: b.copy_clipboard(clip), keys="Ctrl+C", enabled=some),
+               Item("Paste", "paste", self.paste, keys="Ctrl+V"),
+               Item("Paste only the words", "paste-in", lambda: self.paste(True), keys="Ctrl+Shift+V")],
+              [Item("Pick everything", "select", lambda: b.select_range(b.get_start_iter(), b.get_end_iter()), keys="Ctrl+A")]],
+             width=240).open_at(self.text, x, y)
+
+    def paste(self, only_words=False):
+        """With its formatting when it has some; a copied picture goes in as a picture."""
+        clip = self.get_clipboard()
+        fm = clip.get_formats()
+        if not only_words and fm.contain_mime_type("text/html"):
+            clip.read_async(["text/html"], 0, None, self._pasted_html)
+        elif not only_words and fm.contain_gtype(Gdk.Texture) and not fm.contain_gtype(GObject.TYPE_STRING):
+            def got(c, res):
+                try:
+                    tex = c.read_texture_finish(res)
+                    data, kind, w, _h = E.light_picture(tex.save_to_png_bytes().get_data())
+                except (GLib.Error, ValueError, AttributeError):
+                    self.emit("notice", "That picture couldn't be pasted.")
+                    return
+                self._put_picture(data, kind, w, "Picture")
+            clip.read_texture_async(None, got)
+        else:
+            self._paste_words()
+
+    def _paste_words(self):
+        def got(c, res):
+            try:
+                words = c.read_text_finish(res) or ""
+            except GLib.Error:
+                return
+            if words:
+                self.insert_html(text_to_html(words, links=False))
+        self.get_clipboard().read_text_async(None, got)
+
+    def _pasted_html(self, clip, res):
+        try:
+            stream, _kind = clip.read_finish(res)
+            parts = []
+            while True:
+                part = stream.read_bytes(1 << 16, None).get_data()
+                if not part:
+                    break
+                parts.append(part)
+            raw = b"".join(parts)
+        except (GLib.Error, AttributeError):
+            self._paste_words()
+            return
+        page = raw.decode("utf-16", "replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "replace")
+        m = re.search(r"<!--StartFragment-->(.*)<!--EndFragment-->", page, re.S)      # how Windows wraps copied pages
+        clean = sanitize(m.group(1) if m else page)
+        if html_to_plain(clean).strip() or "<img" in clean:
+            self.insert_html(clean)
+        else:
+            self._paste_words()
 
     # ---------- pictures ----------
     def pick_picture(self):
-        dlg = Gtk.FileDialog(title="Add a picture")
-        flt = Gtk.FileFilter(name="Pictures")
-        for m in ("image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"):
-            flt.add_mime_type(m)
-        for pat in ("*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp"):
-            flt.add_pattern(pat)
-        store = Gio.ListStore.new(Gtk.FileFilter)
-        store.append(flt)
-        dlg.set_filters(store)
-        dlg.set_default_filter(flt)
+        E.choose_pictures(self.get_root(), self.insert_image)
 
-        def done(d, res):
-            try:
-                files = d.open_multiple_finish(res)
-            except GLib.Error:
-                return
-            for i in range(files.get_n_items()):
-                self.insert_image(files.get_item(i).get_path())
-        dlg.open_multiple(self.get_root(), None, done)
-
-    def _texture_for(self, data):
-        """A picture sized to fit the editor (the full picture still goes out in the mail)."""
+    @staticmethod
+    def _texture_for(data, wide):
+        """A picture as wide as it will be shown (the whole picture still goes out in the mail)."""
         loader = GdkPixbuf.PixbufLoader()
         try:
             loader.write(data)
@@ -931,20 +974,24 @@ class NativeEditor(Gtk.Box):
             return None
         if pb is None:
             return None
-        if pb.get_width() > MAX_SHOW_WIDTH:
-            h = max(1, int(pb.get_height() * MAX_SHOW_WIDTH / pb.get_width()))
-            pb = pb.scale_simple(MAX_SHOW_WIDTH, h, GdkPixbuf.InterpType.BILINEAR)
+        if pb.get_width() > wide:
+            pb = pb.scale_simple(wide, max(1, round(pb.get_height() * wide / pb.get_width())), GdkPixbuf.InterpType.BILINEAR)
         return Gdk.Texture.new_for_pixbuf(pb)
 
-    def _insert_picture_at(self, it, data_uri, alt):
-        try:
-            data = base64.b64decode(data_uri.split(",", 1)[1], validate=False)
-        except Exception:
-            return False
-        tex = self._texture_for(data)
+    def _insert_picture_at(self, it, src, alt, wide=0):
+        wide = min(int(wide or MAX_SHOW_WIDTH), MAX_SHOW_WIDTH)
+        if src.startswith("http"):                            # it stays where it is; a grey tile stands in for it
+            pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, max(24, min(wide, 220)), 56)
+            pb.fill(0xd9dbe6ff)
+            tex = Gdk.Texture.new_for_pixbuf(pb)
+        else:
+            try:
+                tex = self._texture_for(base64.b64decode(src.split(",", 1)[1]), wide)
+            except (ValueError, IndexError):
+                return False
         if tex is None:
             return False
-        self._pictures[tex] = (data_uri, alt or "picture")
+        self._pictures[tex] = [src, alt or "Picture", wide]
         self._busy += 1
         try:
             self.buf.insert_paintable(it, tex)
@@ -953,44 +1000,35 @@ class NativeEditor(Gtk.Box):
         return True
 
     def insert_image(self, path):
-        ctype = mimetypes.guess_type(path or "")[0] or ""
-        if not path or not os.path.isfile(path) or not ctype.startswith("image/"):
-            self.emit("notice", "That file isn't a picture.")
+        html, problem = E.picture_from(path)
+        if problem:
+            self.emit("notice", problem)
             return False
-        if os.path.getsize(path) > self.PICTURE_LIMIT:
-            self.emit("notice", f"{os.path.basename(path)} is too big to put inside the message "
-                                "(over 8 MB). Attach it as a file instead.")
-            return False
-        with open(path, "rb") as f:
-            raw = f.read()
-        uri = f"data:{ctype};base64,{base64.b64encode(raw).decode()}"
-        b = self.buf
-        b.begin_user_action()
-        if b.get_has_selection():
-            b.delete_selection(True, True)
-        cur = b.get_iter_at_mark(b.get_insert())
-        if not cur.starts_line():
-            self._busy += 1
-            b.insert(cur, "\n")
-            self._busy -= 1
-        ok = self._insert_picture_at(b.get_iter_at_mark(b.get_insert()), uri, os.path.basename(path))
-        if ok:
-            self._busy += 1
-            b.insert(b.get_iter_at_mark(b.get_insert()), "\n")
-            self._busy -= 1
-        b.end_user_action()
-        if not ok:
-            self.emit("notice", f"{os.path.basename(path)} couldn't be opened as a picture.")
-            return False
-        self.emit("changed")
+        self.insert_html(html + "<br>")
         return True
 
-    def _on_drop(self, target, value, x, y):
-        files = [f.get_path() for f in value.get_files() if f.get_path()]
-        if files:
-            self.emit("files-dropped", files)
-            return True
-        return False
+    def _put_picture(self, data, kind, w, alt):
+        self.insert_html(E.picture_html(data, kind, w, alt) + "<br>")
+
+    def insert_html(self, html):
+        """Put some (clean) HTML where the cursor is."""
+        r = _Reader()
+        r.feed(html)
+        r.close()
+        lines = r.result(keep_last=html.rstrip().endswith("<br>"))
+        b = self.buf
+        b.begin_user_action()
+        try:
+            b.delete_selection(True, True)
+            after = self._write_lines(lines, b.get_iter_at_mark(b.get_insert()))
+            b.place_cursor(after)
+            self._renumber()
+        finally:
+            b.end_user_action()
+        self.hint.set_visible(b.get_char_count() == 0)
+        self.emit("changed")
+        self.text.grab_focus()
+        self.text.scroll_mark_onscreen(b.get_insert())
 
     # ---------- loading ----------
     def _write_lines(self, lines, it):
@@ -1007,8 +1045,8 @@ class NativeEditor(Gtk.Box):
                     b.insert_with_tags_by_name(cur, "• " if kind == "li-ul" else "1. ", PREFIX)
                 for run in line.runs:
                     cur = b.get_iter_at_mark(mark)
-                    if len(run) == 3:
-                        self._insert_picture_at(cur, run[1], run[2])
+                    if run[0] == "\ufffc" and len(run) == 4:
+                        self._insert_picture_at(cur, *run[1:])
                     else:
                         text, keys = run
                         names = [self._tag_for(k) for k in keys]
@@ -1034,7 +1072,7 @@ class NativeEditor(Gtk.Box):
     def set_html(self, body_html):
         r = _Reader()
         try:
-            r.feed(_ed.sanitize(body_html or ""))
+            r.feed(sanitize(body_html or "", "far"))
             r.close()
         except Exception as e:
             print("editor:", e)
@@ -1055,17 +1093,20 @@ class NativeEditor(Gtk.Box):
         self.emit("changed")
 
     def set_text(self, text):
-        self.set_html(_ed.text_to_html(text))
+        self.set_html(text_to_html(text))
 
     def when_loaded(self, cb):
         cb()
 
     def set_spellcheck(self, on):
-        self.spellcheck = False      # Windows has no spell checker for this editor yet
+        pass                         # GTK's own text box has no spell checker
 
     def focus_start(self):
         self.text.grab_focus()
         self.buf.place_cursor(self.buf.get_start_iter())
+
+    def focus_text(self):
+        self.text.grab_focus()
 
     # ---------- signature ----------
     def _sig_lines(self):
@@ -1097,42 +1138,63 @@ class NativeEditor(Gtk.Box):
         self.emit("changed")
         return True
 
-    def set_signature(self, sig_html):
-        """Replace the signature that's there (maybe another mailbox's), or add it after what you wrote."""
+    def set_signature(self, sig_html, only_if=None):
+        """Replace the signature that's there (maybe another mailbox's), or add it after what you wrote.
+        only_if: the one that may be replaced; you may have changed it by hand."""
         b = self.buf
+        old = self._sig_lines()
+        if old and only_if is not None:
+            s, e = self._line_bounds(old[0], False)[0], self._line_bounds(old[-1], False)[1]
+            was = "".join(("•" if "li-ul" in line.para else "") + "".join(run[0] for run in line.runs) for line in self._read(only_if))
+            if re.sub(r"\s+", "", b.get_slice(s, e, False)) != re.sub(r"\s+", "", was):
+                return False
+        if not sig_html:
+            return self.remove_signature()
+        lines, cursor = self._read(sig_html), b.get_iter_at_mark(b.get_insert()).get_offset()
         b.begin_user_action()
         try:
-            had = self.remove_signature()
-            r = _Reader()
-            r.feed(_ed.sanitize(sig_html))
-            r.close()
-            lines = r.result()
-            quote = [ln for ln in range(b.get_line_count()) if "quote" in self._para_tags_of_line(ln)]
-            if quote:
-                at_line = quote[0]
-                # keep the "On ... wrote:" line with the quote
-                if at_line > 0:
-                    s, e = self._line_bounds(at_line - 1, with_newline=False)
-                    if b.get_text(s, e, True).rstrip().endswith(":"):
-                        at_line -= 1
-                it, _ = self._line_bounds(at_line)
-                lines.append(_Line(set()))
+            if old:                                           # in its place: the empty lines above it stay
+                b.delete(self._line_bounds(old[0], False)[0], self._line_bounds(old[-1], False)[1])
+                s, e = self._line_bounds(old[0])
+                at = s.get_offset()
+                b.remove_all_tags(s, e)
+                self._write_lines(lines, b.get_iter_at_offset(at))
             else:
-                it = b.get_end_iter()
-                if b.get_char_count() and not it.starts_line():
+                quote = [ln for ln in range(b.get_line_count()) if "quote" in self._para_tags_of_line(ln)]
+                if quote:
+                    at_line = quote[0]
+                    # keep the "On ... wrote:" line with the quote
+                    if at_line > 0:
+                        s, e = self._line_bounds(at_line - 1, with_newline=False)
+                        if b.get_text(s, e, True).rstrip().endswith(":"):
+                            at_line -= 1
+                    it, _ = self._line_bounds(at_line)
+                    lines.append(_Line(set()))
+                else:                                         # under what you wrote, with an empty line between
+                    s, e = self._line_bounds(b.get_line_count() - 1, with_newline=False)
                     self._busy += 1
-                    b.insert(it, "\n")
+                    b.insert(b.get_end_iter(), "\n" if b.get_char_count() and not b.get_text(s, e, True).strip() else "\n\n")
                     self._busy -= 1
                     it = b.get_end_iter()
-            after = self._write_lines(lines, it)
-            if quote:
-                self._busy += 1
-                b.insert(after, "\n")
-                self._busy -= 1
+                at = it.get_offset()
+                after = self._write_lines(lines, it)
+                if quote:
+                    self._busy += 1
+                    b.insert(after, "\n")
+                    self._busy -= 1
+            if cursor <= at:                                  # you go on writing where you were
+                b.place_cursor(b.get_iter_at_offset(cursor))
         finally:
             b.end_user_action()
         self.emit("changed")
-        return had
+        return bool(old)
+
+    @staticmethod
+    def _read(body):
+        r = _Reader()
+        r.feed(sanitize(body or ""))
+        r.close()
+        return r.result()
 
     # ---------- reading back ----------
     def _line_html(self, line):
@@ -1159,10 +1221,10 @@ class NativeEditor(Gtk.Box):
                 paintable = p.get_paintable()
                 if paintable is not None:
                     seg.append(_html.escape(b.get_text(text_start, p, False)))
-                    src, alt = self._pictures.get(paintable, (None, None))
+                    src, alt, wide = self._pictures.get(paintable, (None, None, 0))
                     if src:
-                        seg.append(f'<img src="{_html.escape(src, quote=True)}" alt="{_html.escape(alt, quote=True)}"'
-                                   ' style="max-width: 100%">')
+                        wide = wide if src.startswith("http") else min(wide, paintable.get_intrinsic_width())
+                        seg.append(f'<img src="{_html.escape(src, quote=True)}" alt="{_html.escape(alt, quote=True)}" width="{wide}">')
                     p.forward_char()
                     text_start = p.copy()
                 else:
@@ -1185,6 +1247,8 @@ class NativeEditor(Gtk.Box):
                 style.append(f"font-size: {SIZE_CSS[n]}")
             if n.startswith("colour:"):
                 style.append(f"color: {n[7:]}")
+            if n.startswith("marker:"):
+                style.append(f"background-color: {n[7:]}")
         if style:
             piece = f'<span style="{"; ".join(style)}">{piece}</span>'
         for n in names:
@@ -1232,11 +1296,17 @@ class NativeEditor(Gtk.Box):
             para = rows[i][0]
             if "sig" in para:
                 j = group(i, lambda p: "sig" in p)
-                inner = "<br>".join(h for _p, h in rows[i:j])
+                inner, k = "", i
+                while k < j:
+                    m = k
+                    while m < j and ("li-ul" in rows[m][0] or "li-ol" in rows[m][0]) == ("li-ul" in rows[k][0] or "li-ol" in rows[k][0]):
+                        m += 1
+                    inner += body(rows[k:m]) if rows[k][0] & {"li-ul", "li-ol"} else "<br>".join(h for _p, h in rows[k:m])
+                    k = m
                 out.append(f'<div class="dfm-sig">{inner}</div>')
             elif "quote" in para:
                 j = group(i, lambda p: "quote" in p and "sig" not in p)
-                out.append(f"<blockquote>{body(rows[i:j])}</blockquote>")
+                out.append(f'<blockquote type="cite">{body(rows[i:j])}</blockquote>')
             else:
                 j = group(i, lambda p: "quote" not in p and "sig" not in p)
                 out.append(body(rows[i:j]))
@@ -1244,11 +1314,12 @@ class NativeEditor(Gtk.Box):
         return "".join(out)
 
     def get_html(self, callback):
-        callback(_ed.sanitize(self._build_html()))
+        callback(self.get_html_now())
 
     def get_html_now(self):
-        return _ed.sanitize(self._build_html())
+        return sanitize(self._build_html(), "back")
 
-    def get_plain_now(self):
+    def get_picked(self, callback):
         b = self.buf
-        return b.get_text(b.get_start_iter(), b.get_end_iter(), False).replace("￼", "")
+        sel = b.get_selection_bounds()
+        callback(text_to_html(b.get_text(sel[0], sel[1], False).replace("\ufffc", "")) if sel else "")

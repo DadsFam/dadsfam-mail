@@ -22,23 +22,19 @@ user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctyp
 user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
 user32.MonitorFromRect.restype = wintypes.HMONITOR
 user32.IsZoomed.argtypes = [wintypes.HWND]
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetSystemMetricsForDpi.argtypes = [ctypes.c_int, wintypes.UINT]
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
 
 
+_handle = ctypes.CDLL("gtk-4-1.dll").gdk_win32_surface_get_handle          # (Python's GTK doesn't have this one)
+_handle.argtypes, _handle.restype = [ctypes.c_void_p], ctypes.c_void_p
+
+
 def hwnd_of(window):
-    surf = window.get_surface()
-    if surf is None:
-        return None
-    try:
-        import gi
-        gi.require_version("GdkWin32", "4.0")
-        from gi.repository import GdkWin32
-        h = GdkWin32.Win32Surface.get_handle(surf)
-        if h:
-            return h
-    except Exception:
-        pass
-    return None
+    """The number that Windows knows this window by."""
+    surface = window.get_surface()
+    return _handle(hash(surface)) if surface is not None else None
 
 
 def _rect(hwnd):
@@ -46,6 +42,13 @@ def _rect(hwnd):
     if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
         return None
     return r
+
+
+def _shadow(window):
+    """A window's shadow belongs to the window for Windows. That part may lie off the screen."""
+    x, y = window.get_surface_transform()
+    scale = window.get_surface().get_scale()
+    return round(x * scale), round(y * scale)
 
 
 def get_position(window):
@@ -71,8 +74,9 @@ def restore_position(window, x=None, y=None):
     if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
         return
     wa = mi.rcWork
-    left = max(wa.left, min(left, wa.right - w))
-    top = max(wa.top, min(top, wa.bottom - h))
+    sx, sy = _shadow(window)
+    left = max(wa.left - sx, min(left, wa.right - w + sx))
+    top = max(wa.top - sy, min(top, wa.bottom - h + sy))
     if (left, top) != (r.left, r.top):
         user32.SetWindowPos(hwnd, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
 
@@ -89,7 +93,13 @@ user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 SW_RESTORE = 9
 
 
-def fix_offscreen_maximised(window, slack=8):
+def _frame(hwnd):
+    """This far Windows itself lets a maximised window stick out over the edges: its frame, thicker on a sharper screen."""
+    dpi = user32.GetDpiForWindow(hwnd) or 96
+    return sum(user32.GetSystemMetricsForDpi(part, dpi) for part in (32, 92))          # SM_CXSIZEFRAME, SM_CXPADDEDBORDER
+
+
+def fix_offscreen_maximised(window):
     """Some Windows set-ups put a maximised GTK window partly past the screen's left or top edge
     (the folder list then looks cut off). If the window's inside starts off the screen, put it back
     as a normal window that fills the screen exactly. Returns True if it had to."""
@@ -108,7 +118,7 @@ def fix_offscreen_maximised(window, slack=8):
     if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
         return False
     wa = mi.rcWork
-    right, bottom = p.x + (cr.right - cr.left), p.y + (cr.bottom - cr.top)
+    right, bottom, slack = p.x + (cr.right - cr.left), p.y + (cr.bottom - cr.top), _frame(hwnd) + 4
     if p.x >= wa.left - slack and p.y >= wa.top - slack and right <= wa.right + slack and bottom <= wa.bottom + slack:
         return False
     print(f"window was off the screen ({p.x},{p.y} to {right},{bottom}; screen {wa.left},{wa.top} to "

@@ -1,16 +1,18 @@
-"""One-time "sign-in app" setup for Google and Microsoft, made as simple as possible.
+"""The codes Google and Microsoft want before their own sign-in page works, made as simple as possible.
 
-Shared by the Add mailbox screen and Preferences → Sign-in apps:
-  * the two Google boxes fix common paste mistakes by themselves (swapped boxes, spaces, quotes),
-  * "Load the file Google gave me" reads the client JSON Google offers to download,
-  * the how-to sits behind a "How do I get these?" row instead of a wall of steps.
+Used when you add a mailbox and in Settings:
+  * the two Google boxes put common mistakes right by themselves (swapped boxes, spaces, quotes),
+  * "Load the file Google gave you" reads the file Google offers to download,
+  * the steps sit behind "How do I get these?"
 """
 import json
 import os
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from . import SECRET_STORE, oauth
 from .ui_util import open_uri
+from .widgets import icon, text
 
 GOOGLE_SUFFIX = ".apps.googleusercontent.com"
 GOOGLE_CREDENTIALS = "https://console.cloud.google.com/apis/credentials"
@@ -105,72 +107,120 @@ def pick_client_file(parent, on_loaded, on_error):
     dlg.open(parent, None, done)
 
 
-def _open_button(url, widget, label="Open"):
-    b = Gtk.Button(valign=Gtk.Align.CENTER)
-    b.set_child(Adw.ButtonContent(icon_name="web-browser-symbolic", label=label))
-    b.add_css_class("pill")
-    b.add_css_class("small-pill")
-    b.connect("clicked", lambda *_: open_uri(url, widget.get_root()))
-    return b
-
-
-def _steps_label(text):
-    lbl = Gtk.Label(label=text, wrap=True, xalign=0, selectable=False,
-                    margin_top=10, margin_bottom=10, margin_start=12, margin_end=12)
-    lbl.add_css_class("dim-label")
+def _steps(words):
+    lbl = text(words, "dim", wrap=True)
+    for side in ("start", "end", "top", "bottom"):
+        getattr(lbl, f"set_margin_{side}")(14)
     return lbl
 
 
-def google_howto(widget):
-    """A closed "How do I get these?" row with the steps and the two Open buttons inside."""
-    ex = Adw.ExpanderRow(title="How do I get these?", subtitle="About three minutes, only once")
-    ex.add_prefix(Gtk.Image(icon_name="help-about-symbolic"))
-    ex.add_row(_steps_label(
-        "1. Press Open below and pick your Google Cloud project.\n"
-        "2. Create credentials → OAuth client ID → Desktop app → Create.\n"
-        "3. Google shows a box with the Client ID and Client secret. Copy them into the two boxes "
-        "above, or press Download JSON there and then Load file here.\n"
-        "If Google says the Gmail API is off, press Turn on Gmail API below."))
-    for title, sub, url in (("Open Google Cloud", "Credentials page", GOOGLE_CREDENTIALS),
-                            ("Turn on Gmail API", "Only if it isn't on yet", GOOGLE_GMAIL_API)):
-        r = Adw.ActionRow(title=title, subtitle=sub)
-        b = _open_button(url, widget)
-        r.add_suffix(b)
-        r.set_activatable_widget(b)
+def _how(title, under, steps, pages, widget):
+    ex = Adw.ExpanderRow(title=title, subtitle=under)
+    ex.add_prefix(icon("help", 20))
+    ex.add_row(_steps(steps))
+    for name, words, url in pages:
+        r = Adw.ActionRow(title=name, subtitle=words, activatable=True)
+        r.add_suffix(icon("external", 16, "dim"))
+        r.connect("activated", lambda _r, u=url: open_uri(u, widget.get_root()))
         ex.add_row(r)
     return ex
 
 
+def google_howto(widget):
+    """A closed "How do I get these?" row with the steps and the pages to open inside."""
+    return _how("How do I get these?", "About three minutes, only once",
+                "1. Open Google Cloud below and pick your project.\n"
+                "2. Create credentials, OAuth client ID, Desktop app, Create.\n"
+                "3. Google shows a box with the Client ID and the Client secret. Copy them into the two boxes above. Or press "
+                "Download JSON there, and then Load the file here.\n"
+                "If Google says the Gmail API is off, switch it on with the second page below.",
+                (("Open Google Cloud", "The page with your credentials", GOOGLE_CREDENTIALS), ("Switch on the Gmail API", "Only when it isn't on yet", GOOGLE_GMAIL_API)), widget)
+
+
 def microsoft_howto(widget):
-    ex = Adw.ExpanderRow(title="How do I get this?", subtitle="About two minutes, only once")
-    ex.add_prefix(Gtk.Image(icon_name="help-about-symbolic"))
-    ex.add_row(_steps_label(
-        "1. Press Open below and sign in with your Microsoft account.\n"
-        "2. New registration → any name → “Personal Microsoft accounts” (or your organisation) → "
-        "Platform “Mobile and desktop applications” with redirect http://localhost → Register.\n"
-        "3. Under API permissions add IMAP.AccessAsUser.All and SMTP.Send.\n"
-        "4. Copy the Application (client) ID into the box above."))
-    r = Adw.ActionRow(title="Open Microsoft app registrations", subtitle="Free")
-    b = _open_button(MS_REGISTRATIONS, widget)
-    r.add_suffix(b)
-    r.set_activatable_widget(b)
-    ex.add_row(r)
-    return ex
+    return _how("How do I get this?", "About two minutes, only once, and it's free",
+                "1. Open Microsoft's page below and sign in with your Microsoft account.\n"
+                "2. New registration, any name, “Personal Microsoft accounts” (or your organisation), platform “Mobile and desktop "
+                "applications” with the address http://localhost, Register.\n"
+                "3. Under API permissions, add IMAP.AccessAsUser.All and SMTP.Send.\n"
+                "4. Copy the Application (client) ID into the box above.",
+                (("Open Microsoft's app registrations", "", MS_REGISTRATIONS),), widget)
 
 
 def load_file_row(on_click):
-    r = Adw.ActionRow(title="Or load the file Google gave you",
-                      subtitle="The client_secret….json from Download JSON")
-    r.add_prefix(Gtk.Image(icon_name="document-open-symbolic"))
-    b = Gtk.Button(valign=Gtk.Align.CENTER)
-    b.set_child(Adw.ButtonContent(icon_name="document-open-symbolic", label="Load file"))
-    b.add_css_class("pill")
-    b.add_css_class("small-pill")
-    b.connect("clicked", lambda *_: on_click())
-    r.add_suffix(b)
-    r.set_activatable_widget(b)
-    r.load_button = b
+    r = Adw.ActionRow(title="Load the file Google gave you", subtitle="Instead of pasting: the client_secret….json from Download JSON", activatable=True)
+    r.add_prefix(icon("import", 20))
+    r.add_suffix(icon("chevron-right", 15, "dim"))
+    r.connect("activated", lambda *_: on_click())
     return r
+
+
+def fill(p):
+    """The group in Settings: your own sign-in codes. What you paste is kept as soon as it looks right."""
+    cfg = p.cfg
+    p.group("Signing in on their own page", "Gmail and Outlook can ask for your password themselves, with your second step. For that they "
+            f"want your own free codes, once. The secret one is locked away in the {SECRET_STORE}.")
+    timers = {}
+
+    def later(name, fn):
+        def run(*_):
+            if timers.get(name):
+                GLib.source_remove(timers[name])
+
+            def go():
+                timers[name] = 0
+                fn()
+                return False
+            timers[name] = GLib.timeout_add(700, go)
+        return run
+
+    def now(name, fn):
+        if timers.get(name):
+            GLib.source_remove(timers.pop(name))
+            fn()
+    g = p.fold("Google (Gmail)", "", "key", also="google gmail oauth client id secret sign in")
+    one, two = Adw.EntryRow(title="Client ID (ends in .apps.googleusercontent.com)"), Adw.PasswordEntryRow(title="Client secret")
+    one.set_text(cfg.get("google_client_id") or "")
+    two.set_text(oauth.google_secret(cfg) or "")
+
+    def ready():
+        ok = looks_like_id(cfg.get("google_client_id")) and bool(oauth.google_secret(cfg))
+        g.set_subtitle("Ready. You can add Gmail with “Sign in with Google”." if ok else "Not set up yet")
+        ms.set_subtitle("Ready. You can add Outlook mail." if cfg.get("microsoft_client_id") else "Not set up yet")
+
+    def keep_google():
+        cid, secret = tidy_pair(one.get_text(), two.get_text())
+        if looks_like_id(cid) and secret and (cid != (cfg.get("google_client_id") or "") or secret != oauth.google_secret(cfg)):
+            try:
+                oauth.set_google_app(cfg, cid, secret)
+                p.dialog.toast("Google's codes are saved")
+            except Exception as e:
+                p.dialog.toast(f"Couldn't save that: {e}")
+        ready()
+    watch_google_rows(one, two, on_change=later("google", keep_google))
+
+    def loaded(cid, secret):
+        one.set_text(cid)
+        two.set_text(secret)
+    load = load_file_row(lambda: pick_client_file(p.dialog.get_root(), loaded, lambda m: p.dialog.toast(m, timeout=8)))
+    for r in (one, two, load, google_howto(p.dialog)):
+        g.add_row(r)
+    ms = p.fold("Microsoft (Outlook, Hotmail, Microsoft 365)", "", "key", also="microsoft outlook hotmail oauth client id sign in")
+    mid = Adw.EntryRow(title="Application (client) ID")
+    mid.set_text(cfg.get("microsoft_client_id") or "")
+
+    def keep_ms():
+        v = mid.get_text().strip().strip("\"'")
+        if v != (cfg.get("microsoft_client_id") or ""):
+            cfg.set("microsoft_client_id", v)
+            if v:
+                p.dialog.toast("Microsoft's code is saved")
+        ready()
+    mid.connect("changed", later("ms", keep_ms))
+    ms.add_row(mid)
+    ms.add_row(microsoft_howto(p.dialog))
+    ready()
+    p.on_close = [lambda: now("google", keep_google), lambda: now("ms", keep_ms)]
 
 
 def watch_google_rows(id_row, sec_row, on_change=None):

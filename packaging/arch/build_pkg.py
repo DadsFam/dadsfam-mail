@@ -85,15 +85,7 @@ pkginfo += [f"depend = {d}" for d in DEPENDS]
 pkginfo += [f"optdepend = {d}" for d in OPTDEPENDS]
 pkginfo_b = ("\n".join(pkginfo) + "\n").encode()
 
-install_b = b"""post_install() {
-  echo
-  echo "  DadsFam Mail is installed. Open it from your applications menu (Internet > DadsFam Mail)."
-  echo
-}
-post_upgrade() {
-  echo "  DadsFam Mail updated. If it is open, it restarts itself into the new version."
-}
-"""
+install_b = open(os.path.join(REL, "packaging", "aur", "dadsfam-mail.install"), "rb").read()
 
 
 def mtree_bytes(meta_entries):

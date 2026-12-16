@@ -1,0 +1,26 @@
+DadsFam Mail for Windows comes with these parts, so that nothing else has to be installed. All of them are free software.
+
+  Python ............................... Python Software Foundation License   https://www.python.org
+  GTK 4, libadwaita, GLib, Pango,
+  GdkPixbuf, librsvg, Graphene* ........ GNU LGPL 2.1 or later (*MIT)        https://gitlab.gnome.org/GNOME
+  Adwaita icons ........................ GNU LGPL 3 or CC BY-SA 3.0          https://gitlab.gnome.org/GNOME/adwaita-icon-theme
+  PyGObject, Pycairo ................... GNU LGPL 2.1 or later / MPL 1.1     https://pygobject.gnome.org
+  cairo, pixman ........................ GNU LGPL 2.1 or MPL 1.1, MIT        https://www.cairographics.org
+  FreeType, HarfBuzz, FriBidi,
+  Graphite, Fontconfig ................. FreeType License, MIT, LGPL         https://freetype.org, https://harfbuzz.github.io
+  OpenSSL .............................. Apache License 2.0                  https://www.openssl.org
+  SQLite ............................... public domain                       https://sqlite.org
+  ICU .................................. Unicode License                     https://icu.unicode.org
+  libpng, libjpeg-turbo, LibTIFF, LERC,
+  zlib, bzip2, xz, zstd, libdeflate .... their own free licences             https://conda-forge.org
+  libwebp .............................. BSD (see libwebp/COPYING)           https://chromium.googlesource.com/webm/libwebp
+  libffi, libepoxy, Expat, libxml2,
+  PCRE2, gettext, libiconv ............. MIT, BSD, LGPL                      https://conda-forge.org
+  Time zone list (tzdata) .............. public domain                       https://www.iana.org/time-zones
+  Microsoft Visual C++ runtime ......... Microsoft's redistributable terms
+
+Apart from the time zones they are the untouched builds of the conda-forge project. Its recipes say exactly which source
+every one was built from: https://github.com/conda-forge
+
+DadsFam Mail itself is free software under the GNU General Public License, version 3 or later:
+https://github.com/DadsFam/dadsfam-mail

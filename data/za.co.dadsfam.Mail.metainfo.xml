@@ -5,12 +5,28 @@
   <project_license>GPL-3.0-or-later</project_license>
   <name>DadsFam Mail</name>
   <summary>All your mailboxes in one place</summary>
-  <description><p>A private, simple email app for several mailboxes at once, with one inbox for all of them.</p></description>
+  <description>
+    <p>A private, simple email app for several mailboxes at once, with one inbox for all of them. The buttons are big and have their word on them, so anybody can use it.</p>
+    <ul>
+      <li>Gmail, Outlook, Microsoft 365, and any IMAP mailbox from your own domain or provider</li>
+      <li>Search in all your mail, also inside the messages</li>
+      <li>Undo, reminders, sending later, conversations and answers to invitations</li>
+      <li>Rules, blocked senders, and checks for junk and scams</li>
+      <li>Pictures from the internet stay off until you say so, and nothing inside a message can run</li>
+      <li>Light and dark, with the main colour you pick</li>
+    </ul>
+  </description>
   <launchable type="desktop-id">za.co.dadsfam.Mail.desktop</launchable>
   <developer id="za.co.dadsfam"><name>DadsFam</name></developer>
   <url type="homepage">https://github.com/DadsFam/dadsfam-mail</url>
   <url type="bugtracker">https://github.com/DadsFam/dadsfam-mail/issues</url>
-  <releases><release version="1.7.0" date="2026-12-15"/><release version="1.6.0" date="2026-12-15"/><release version="1.5.1" date="2026-12-14"/><release version="1.5.0" date="2026-12-14"/><release version="1.4.9" date="2026-12-13"/><release version="1.4.8" date="2026-12-13"/><release version="1.4.7" date="2026-12-13"/><release version="1.4.6" date="2026-12-13"/><release version="1.4.5" date="2026-12-13"/>
+  <releases>
+    <release version="2.0.0" date="2026-12-16">
+      <description>
+        <p>Built again from the ground up: a new look, a faster mail engine, an Outbox you can count on, Undo, reminders, sending later, conversations, and search in all your mail.</p>
+      </description>
+    </release>
+    <release version="1.7.0" date="2026-12-15"/><release version="1.6.0" date="2026-12-15"/><release version="1.5.1" date="2026-12-14"/><release version="1.5.0" date="2026-12-14"/><release version="1.4.9" date="2026-12-13"/><release version="1.4.8" date="2026-12-13"/><release version="1.4.7" date="2026-12-13"/><release version="1.4.6" date="2026-12-13"/><release version="1.4.5" date="2026-12-13"/>
     <release version="1.4.4" date="2026-12-13"/>
     <release version="1.4.3" date="2026-12-13"/>
     <release version="1.4.2" date="2026-12-13"/>

@@ -41,6 +41,14 @@ class OAuthError(Exception):
     pass
 
 
+class OAuthStopped(OAuthError):
+    pass
+
+
+class OAuthOffline(OAuthError):
+    """The sign-in server couldn't be reached. Nothing is wrong with the sign-in itself."""
+
+
 def _provider(kind):
     return MICROSOFT if kind == "oauth-microsoft" else GOOGLE
 
@@ -92,6 +100,8 @@ def _post(url, fields):
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
+        if e.code >= 500 or e.code == 429:
+            raise OAuthOffline(f"The sign-in server is busy right now ({e.code}).") from e
         try:
             body = json.loads(e.read())
             msg = body.get("error_description") or body.get("error") or str(e)
@@ -99,11 +109,11 @@ def _post(url, fields):
             msg = str(e)
         raise OAuthError(msg.split("\r\n")[0]) from e
     except OSError as e:
-        raise OAuthError(f"Couldn't reach the sign-in server: {e}") from e
+        raise OAuthOffline(f"Couldn't reach the sign-in server: {e}") from e
 
 
-def interactive_sign_in(kind, config, login_hint, open_uri, timeout=300):
-    """Runs in a worker thread. open_uri(url) must open the browser.
+def interactive_sign_in(kind, config, login_hint, open_uri, timeout=300, stop=None):
+    """Runs in a worker thread. open_uri(url) must open the browser. stop: an Event that ends the waiting.
     Returns (refresh_token, access_token, expires_at)."""
     prov = _provider(kind)
     client_id, client_secret = _client(kind, config)
@@ -160,9 +170,14 @@ def interactive_sign_in(kind, config, login_hint, open_uri, timeout=300):
     else:
         params["prompt"] = "select_account"
     open_uri(prov["auth"] + "?" + urllib.parse.urlencode(params))
-    got.wait(timeout)
+    end = time.time() + timeout
+    while not got.wait(0.25) and time.time() < end and not (stop is not None and stop.is_set()):
+        pass
+    got.set()
     for s in servers:
         s.server_close()
+    if stop is not None and stop.is_set():
+        raise OAuthStopped("You stopped the sign-in.")
     if "error" in result:
         raise OAuthError(result["error"])
     if "code" not in result:
@@ -217,8 +232,7 @@ def access_token(account, config):
         if "invalid_grant" in low or "expired" in low or "revoked" in low:
             hint = (" Google does this every 7 days while your Google sign-in app is still in Testing; "
                     "publish it in Google Cloud to stop that.") if account.auth == "oauth-google" else ""
-            raise OAuthError("This mailbox needs you to sign in again. Open Mailbox settings and press "
-                             "Sign in." + hint) from e
+            raise OAuthError("This mailbox needs you to sign in again. Open its settings and press Sign in." + hint) from e
         raise
     if tok.get("refresh_token") and tok["refresh_token"] != refresh:
         keyring.store(account.id, "refresh-token", tok["refresh_token"], f"DadsFam Mail: {account.email}")

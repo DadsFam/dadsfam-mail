@@ -137,13 +137,19 @@ def clean_rule(r):
         fld, op = c.get("field"), c.get("op", "contains")
         if fld not in _FIELDS or op not in _OPS:
             return None
-        conds.append({"field": fld, "op": op, "value": _str(c.get("value"), 500)})
+        cond = {"field": fld, "op": op, "value": _str(c.get("value"), 500)}
+        if fld == "header":
+            name = _str(c.get("header"), 100).strip()
+            if not name or not name.isprintable():
+                return None           # 1.7.0 and older lost the name on the way: such a rule can't be trusted
+            cond["header"] = name
+        conds.append(cond)
     acts = []
     for a in (r.get("actions") or [])[:10]:
         if not isinstance(a, dict) or a.get("do") not in _ACTIONS:
             return None
         x = {"do": a["do"]}
-        if a["do"] == "move":
+        if a["do"] in ("move", "copy"):
             folder = _str(a.get("folder"), 300).strip()
             if not folder or "\x00" in folder or "\r" in folder or "\n" in folder:
                 return None

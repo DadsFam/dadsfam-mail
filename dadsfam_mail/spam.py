@@ -12,6 +12,7 @@ Works the same way as the DadsFam Mailbox plugin's Brain link:
 The votes are combined by judge(), ported from the Mailbox plugin, so the two agree.
 """
 import base64
+import email
 import json
 import math
 import re
@@ -71,33 +72,60 @@ def _base(domain):
 
 
 # ---------------------------------------------------------------- sender checks
+def _org(domain):
+    """mail.fnb.co.za -> fnb.co.za: the part somebody has to own."""
+    parts = [p for p in (domain or "").lower().strip(".").split(".") if p]
+    n = 3 if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in (
+        "co", "com", "org", "net", "gov", "ac", "edu", "web", "law", "nom", "school", "or", "ne", "go") else 2
+    return ".".join(parts[-n:])
+
+
+def _checks(msg, fdom):
+    """What the mail server that received this says about the sender: (pass|fail|weak|none, who says so).
+
+    Anybody can put such a line in their own mail. A server writes its line above everything that was there, so
+    good news only counts from the line at the top; bad news counts from every line by the same server. And a check
+    that passed for another domain says nothing about the one you see."""
+    lines = [" ".join(str(v).split()) for v in msg.get_all("Authentication-Results") or []]
+    if not lines:
+        return "none", ""
+
+    def writer(line):
+        first = line.split(";")[0].split()
+        return "-" if not first or "=" in first[0] else first[0].lower().strip('"')       # (Microsoft leaves it out)
+    by = writer(lines[0])
+    good = {"dmarc": False, "dkim": False, "spf": False}
+    seen = {"dmarc": "", "dkim": "", "spf": ""}
+    for i, line in enumerate(lines):
+        if writer(line) != by:
+            continue
+        low = re.sub(r"\([^()]*\)", " ", line.lower())
+        for m in re.finditer(r"\b(dmarc|dkim|spf)=(\w+)([^;]*)", low):
+            how, result, more = m.groups()
+            key = {"dkim": r"header\.(?:d|i)=(?:[^\s@;]*@)?([\w.-]+)", "spf": r"smtp\.(?:mailfrom|mail|helo)=(?:[^\s@;]*@)?([\w.-]+)",
+                   "dmarc": r"header\.from=(?:[^\s@;]*@)?([\w.-]+)"}[how]
+            d = re.search(key, more)
+            ours = bool(d) and _org(d.group(1)) == _org(fdom) or how == "dmarc" and not d
+            if i == 0 and result == "pass" and ours and fdom:
+                good[how] = True
+            if how == "dkim":                  # a message can have several; one good one is enough
+                seen[how] = "pass" if "pass" in (result, seen[how]) else result
+            elif not seen[how] or result in ("fail", "softfail"):
+                seen[how] = result
+    if seen["dmarc"] == "fail":
+        return "fail", by
+    if any(good.values()):
+        return "pass", by
+    if (seen["spf"] in ("fail", "softfail") and seen["dkim"] in ("fail", "none", "")) or \
+            (seen["dkim"] == "fail" and seen["spf"] in ("", "none", "neutral")):
+        return "fail", by
+    return ("weak" if any(seen.values()) else "none"), by
+
+
 def header_signals(msg, from_name, from_addr):
     """What the headers say about the sender. msg is an email.message.Message of the headers."""
     fdom = _dom(from_addr)
-    auth = "none"
-    spf = dkim = dmarc = ""
-    dkim_doms = []
-    for value in msg.get_all("Authentication-Results") or []:
-        v = " ".join(str(value).split()).lower()
-        m = re.search(r"\bdmarc=(\w+)", v)
-        if m and not dmarc:
-            dmarc = m.group(1)
-        m = re.search(r"\bspf=(\w+)", v)
-        if m and not spf:
-            spf = m.group(1)
-        for m in re.finditer(r"\bdkim=(\w+)(?:[^;]*?header\.(?:d|i)=@?([\w.-]+))?", v):
-            if not dkim or m.group(1) == "pass":
-                dkim = m.group(1)
-            if m.group(1) == "pass" and m.group(2):
-                dkim_doms.append(m.group(2).lower())
-    aligned_dkim = any(fdom == d or fdom.endswith("." + d) or d.endswith("." + fdom) for d in dkim_doms)
-    if dmarc == "pass" or (dkim == "pass" and aligned_dkim) or (spf == "pass" and dkim == "pass"):
-        auth = "pass"
-    elif dmarc == "fail" or (spf in ("fail", "softfail") and dkim in ("fail", "none", "")) or \
-            (dkim == "fail" and spf in ("", "none", "neutral", "fail", "softfail")):
-        auth = "fail"
-    elif spf or dkim or dmarc:
-        auth = "weak"
+    auth, by = _checks(msg, fdom)
 
     name = (from_name or "").lower()
     spoof = kind = ""
@@ -117,7 +145,7 @@ def header_signals(msg, from_name, from_addr):
         if fdom and rd != fdom and _base(rd) != _base(fdom):
             rt = rd
             break
-    return {"auth": auth, "spoof": spoof, "spoof_kind": kind, "rt": rt,
+    return {"auth": auth, "by": by, "spoof": spoof, "spoof_kind": kind, "rt": rt,
             "bulk": bool(msg.get("List-Unsubscribe") or msg.get("List-Id"))}
 
 
@@ -560,6 +588,7 @@ class SpamChecker:
         self._thread = None
         self._people = None
         self._people_at = 0
+        self._writers = {}             # mailbox -> who writes the sender checks there
         self.last_error = ""
         self.checked = 0
 
@@ -570,7 +599,7 @@ class SpamChecker:
     def friends(self):
         if self._people is None or time.time() - self._people_at > 300:
             people = set(self.store.sent_people())
-            people |= {a.email.lower() for a in self.config.accounts}
+            people |= self.config.my_addresses()
             people |= {x.lower() for x in self.config.get("spam_trusted") or []}
             self._people, self._people_at = people, time.time()
         return self._people
@@ -584,6 +613,26 @@ class SpamChecker:
 
     def forget_people(self):
         self._people = None
+
+    def server_writes(self, account_id, by):
+        """Does this mailbox's own server normally add that check? If it never does, the line came from the sender."""
+        if not by:
+            return False
+        at, count, n = self._writers.get(account_id, (0, {}, 0))
+        if time.time() - at > 600:
+            count, n = {}, 0
+            for sig, head in self.store.recent_checks(account_id):
+                try:
+                    who = json.loads(sig or "{}").get("by")
+                except (TypeError, ValueError, AttributeError):
+                    who = None
+                if who is None and head:          # fetched by an older version: look at the message itself
+                    who = _checks(email.message_from_bytes(bytes(head)), "")[1]
+                if who is not None:
+                    n += 1
+                    count[who] = count.get(who, 0) + 1
+            self._writers[account_id] = (time.time(), count, n)
+        return count.get(by, 0) >= max(2, n * 0.25)
 
     # queue
     SHIELD_PER_BATCH = 40
@@ -640,7 +689,9 @@ class SpamChecker:
                 sig = json.loads(sig)
             except ValueError:
                 sig = {}
-        sig = sig or {}
+        sig = dict(sig or {})
+        if sig.get("auth") == "pass" and not self.server_writes(row.get("account"), sig.get("by")):
+            sig["auth"] = "weak"
         text = row.get("_text") or row.get("snippet") or ""
         links = row.get("_links") or _URL.findall(text)
         friend = self.is_friend(row.get("from_addr"))
@@ -669,6 +720,18 @@ class SpamChecker:
         return v
 
     # learning
+    def unlearn(self, row, text):
+        """Undo: forget what this message taught."""
+        try:
+            old = json.loads(row.get("spam") or "{}")
+        except (TypeError, ValueError):
+            old = {}
+        if old.get("taught") in ("spam", "ham"):
+            toks = tokens(row.get("subject"), text, row.get("from_addr"), _URL.findall(text or ""))
+            self.own.learn(toks, old["taught"], -1)
+            return True
+        return False
+
     def learn(self, row, text, kind, teach_site=True):
         """Junk / Report scam (kind=spam) or Not junk (kind=ham)."""
         links = _URL.findall(text or "")

@@ -22,6 +22,8 @@ def _setup_env():
         "XDG_DATA_DIRS": os.path.join(LIB, "share"),
         "SSL_CERT_FILE": os.path.join(LIB, "ssl", "cacert.pem"),
         "GTK_A11Y": os.environ.get("GTK_A11Y", ""),
+        # Without this GLib starts a helper program (gdbus.exe) and waits for it, for a message bus that nothing here uses
+        "DBUS_SESSION_BUS_ADDRESS": "disabled:",
     }
     for k, v in env.items():
         if v:
@@ -72,14 +74,26 @@ def _show_error(text):
         pass
 
 
+def _runs_already(args):
+    """Asked before GTK is loaded, so a click on the icon or on an email link brings the open window up at once."""
+    try:
+        from dadsfam_mail.winsupport import single
+        return not single.alone(args)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return False                        # never a reason not to start
+
+
 def main():
     _log()
     _setup_env()
     if APP not in sys.path:
         sys.path.insert(0, APP)
     import time
-    print(f"--- start {time.strftime('%Y-%m-%d %H:%M:%S')} args={sys.argv[1:]}", flush=True)
-    if "--wipe-secrets" in sys.argv[1:]:
+    args = sys.argv[1:]                     # (loading the app takes --safe-drawing out of sys.argv)
+    print(f"--- start {time.strftime('%Y-%m-%d %H:%M:%S')} args={args}", flush=True)
+    if "--wipe-secrets" in args:
         # used by the uninstaller when you choose to remove your saved passwords too
         from dadsfam_mail.winsupport import credman
         n = credman.wipe_all()
@@ -88,6 +102,8 @@ def main():
         drawing.drop_own_trial()
         return 0
     try:
+        if _runs_already(args):
+            return 0
         from dadsfam_mail.app import main as app_main
         return app_main()
     except Exception:

@@ -1,626 +1,951 @@
-"""Shows an email's HTML without a web engine (WebKitGTK doesn't exist on Windows).
+"""Shows a message on computers without a web engine (our Windows build): formatted mail, plain text, pictures.
 
-The HTML is turned into formatted text: headings, bold, italics, links you can click,
-lists, quotes, centred blocks, simple tables and pictures. Nothing in the mail can run,
-and pictures from the internet are only fetched after "Show pictures".
+The mail is read and laid out by our own small engine in the html folder, and drawn by GTK itself. Nothing
+in a mail can run: there are no scripts, no forms that send and no frames. Nothing is fetched from the
+internet unless allow_remote is True, and an address only opens when you click it.
 """
-import base64
-import re
-import urllib.request
+import sys
+import threading
+import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
-from html.parser import HTMLParser
+from urllib.parse import unquote
 
-from gi.repository import Gdk, GLib, GObject, Gtk, Pango
+import gi
 
-SKIP = {"script", "style", "head", "title", "noscript", "template", "svg", "math", "object", "embed",
-        "iframe", "select", "textarea", "button", "form", "audio", "video", "canvas", "map"}
-VOID = {"br", "img", "hr", "meta", "link", "input", "wbr", "col", "area", "base", "source", "param", "track"}
-BLOCK = {"p", "div", "section", "article", "header", "footer", "main", "aside", "nav", "address",
-         "figure", "figcaption", "dl", "dt", "dd", "center", "table", "tbody", "thead", "tfoot", "caption",
-         "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "ul", "ol", "li", "fieldset", "legend"}
-INLINE_TAGS = {"b": "bold", "strong": "bold", "i": "italic", "em": "italic", "cite": "italic",
-               "u": "underline", "ins": "underline", "s": "strike", "strike": "strike", "del": "strike",
-               "small": "small", "big": "large", "code": "mono", "tt": "mono", "kbd": "mono", "samp": "mono",
-               "sup": "sup", "sub": "sub", "mark": "mark"}
-HEADINGS = {"h1": "h1", "h2": "h2", "h3": "h3", "h4": "bold", "h5": "bold", "h6": "bold"}
-MAX_TEXT = 1_500_000
-MAX_IMAGES = 80
-MAX_IMAGE_BYTES = 6 * 1024 * 1024
-MAX_WIDTH = 640
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
+from gi.repository import Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk  # noqa: E402
 
-_fetch_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="mail-pictures")
-_parse_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mail-layout")
-BIG_HTML = 40_000          # bigger mails are laid out off the main thread so the window never stalls
-BIG_PICTURES = 150_000     # so are mails with big pictures inside them (decoding a photo is slow)
+from .html.css import Switch  # noqa: E402
+from .html.page import MIN_SCALE, Page, context_for  # noqa: E402
+from .html.paint import Screen  # noqa: E402
+
+WAIT = 0.03                     # a mail that is read within this time appears at once
+BLANK_AFTER = 150               # ms; a slower one leaves the previous mail on screen this long
+WINDOW = 9000.0                 # px; of a longer mail only this much is drawn at a time
+HARD_TO_READ = 0.75             # mail that would get smaller than this to fit flows into the window instead
+LAZY = 0.035                    # s; if laying out takes longer, wait until the window stops changing size
+RING = (0.21, 0.52, 0.89, 0.95)     # around the link the Tab key is on
+
+_reader = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mail-reader")
 
 
-class _Recorder:
-    """Stands in for the view while a big mail is parsed in the background: it notes what to show,
-    and the view replays it on the main thread in one quick pass."""
-    def __init__(self):
-        self.ops = []
-        self.buffer = self
-        self._n_links = 0
-        self._n_pics = 0
-
-    def get_end_iter(self):
-        return None
-
-    def insert_with_tags_by_name(self, _it, text, *tags):
-        ops = self.ops
-        if ops and ops[-1][0] == "t" and ops[-1][2] == tags:
-            ops[-1] = ("t", ops[-1][1] + text, tags)      # same look as the text before: one insert
-        else:
-            ops.append(("t", text, tags))
-
-    def link_tag(self, href):
-        name = f"link-{self._n_links}"
-        self._n_links += 1
-        self.ops.append(("l", name, href))
-        return name
-
-    def add_picture(self, texture, w, h, link=None, tags=()):
-        n = self._n_pics
-        self._n_pics += 1
-        self.ops.append(("p", n, texture, w, h, link, tuple(tags)))
-        return n
-
-    def fetch(self, url, pic, w, h):
-        self.ops.append(("f", url, pic, w, h))
-
-
-def _style(attrs):
-    out = {}
-    for part in (attrs.get("style") or "").split(";"):
-        if ":" in part:
-            k, v = part.split(":", 1)
-            out[k.strip().lower()] = v.strip().lower()
+def _rgba(c):
+    out = Gdk.RGBA()
+    out.red, out.green, out.blue, out.alpha = c
     return out
 
 
-def _px(value):
-    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(px)?\s*$", str(value or ""))
-    return int(float(m.group(1))) if m else None
+def windows_html(page):
+    """HTML the way Windows programs want it on the clipboard: a list of byte positions goes in front."""
+    start, end = b"<html><body>\r\n<!--StartFragment-->", b"<!--EndFragment-->\r\n</body></html>"
+    inner = page.encode("utf-8", "replace")
+    if inner.startswith(b"<html><body>") and inner.endswith(b"</body></html>"):
+        inner = inner[12:-14]
+    head = "Version:0.9\r\nStartHTML:{:010d}\r\nEndHTML:{:010d}\r\nStartFragment:{:010d}\r\nEndFragment:{:010d}\r\n"
+    first = len(head.format(0, 0, 0, 0))
+    a = first + len(start)
+    b = a + len(inner)
+    return head.format(first, b + len(end), a, b).encode() + start + inner + end
 
 
-def _texture(data):
-    try:
-        return Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
-    except Exception:
-        return None
+def _rect(x, y, w, h):
+    return Graphene.Rect().init(x, y, w, h)
 
 
-class _Renderer(HTMLParser):
-    def __init__(self, view, images, allow_remote):
-        super().__init__(convert_charrefs=True)
-        self.v = view
-        self.buf = view.buffer
-        self.images = images                  # cid -> bytes
-        self.allow_remote = allow_remote
-        self.inline = []                      # stack of (tag, [text tags])
-        self.skip = 0                         # depth inside something we don't show
-        self.skip_tag = None
-        self.pre = 0
-        self.quote = 0
-        self.center = []                      # stack of tags that centred their content
-        self.lists = []                       # [kind, counter]
-        self.links = []                       # stack of link tag names (or None)
-        self.n_images = 0
-        self.pending_space = False
-        self.size = 0
-        self.at_line_start = True
-        self.trail = 0                        # newlines at the end of the text so far
-        self.cell_in_row = 0
+class _Canvas(Gtk.Widget, Gtk.Scrollable):
+    """The page itself. It scrolls itself, so only what you can see is ever drawn."""
+    __gtype_name__ = "DfmMailCanvas"
 
-    # writing
-    def _tags(self, link=True):
-        tags = []
-        for entry in self.inline:
-            tags.extend(entry[1])
-        if link and self.links and self.links[-1]:
-            tags += ["link", self.links[-1]]
-        if self.quote:
-            tags.append(f"quote{min(self.quote, 3)}")
-        if self.center:
-            tags.append("center")
-        if self.lists:
-            tags.append(f"indent{min(len(self.lists), 4)}")
-        return tags
+    def __init__(self, view):
+        self._adj = {}
+        self._sig = {}
+        self._policy = {"h": Gtk.ScrollablePolicy.MINIMUM, "v": Gtk.ScrollablePolicy.MINIMUM}
+        super().__init__(accessible_role=Gtk.AccessibleRole.DOCUMENT)
+        self.view = view
+        self.page = None
+        self.cx = None                  # fonts; made again when the screen's fonts change
+        self.zoom = 1.0
+        self.letters = 1.0              # the app's own text size: part of dpi already, but it was somebody's choice
+        self.scale = 1.0                # zoom, text size of the system and shrink-to-fit together
+        self.dpi = 1.0
+        self.size = (0, 0)              # the window the page was last laid out for
+        self.cost = 0.0                 # how long that took
+        self.node = None                # the drawn page
+        self.drawn = (0.0, 0.0)         # which part of it is drawn
+        self.later = 0
+        self.anchor = self.focus = None     # the selection: (paragraph, byte) where it began and where it is now
+        self.unit = 1                   # 1 letters, 2 words, 3 paragraphs
+        self.column = None              # where Shift+Up and Down started, so short lines don't pull them aside
+        self.found = []
+        self.found_at = -1
+        self.hover = ""
+        self.ring = -1                  # the link the Tab key is on
+        self.mouse = None
+        self.pulling = 0
+        self.pressed = None
+        self.menu = None
+        self.keep = None                # what stays in place when pictures above it arrive
+        self.lines = None               # the paragraphs the selection and the found words are in
+        self.set_focusable(True)
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.set_overflow(Gtk.Overflow.HIDDEN)
+        self._controllers()
+        st = Gtk.Settings.get_default()
+        if st is not None:
+            self._read_dpi(st)
+            st.connect("notify::gtk-xft-dpi", lambda s, _p: (self._read_dpi(s), self.relayout()))
 
-    def _insert(self, text, extra=(), link=True):
-        if not text or self.size > MAX_TEXT:
+    def _read_dpi(self, st):
+        d = st.get_property("gtk-xft-dpi")
+        self.dpi = max(0.75, min(3.0, d / 1024 / 96)) if d > 0 else 1.0
+
+    # ------------------------------------------------------------ scrolling
+    def _put(self, k, adj):
+        old = self._adj.get(k)
+        if old is not None and self._sig.get(k):
+            old.disconnect(self._sig[k])
+        adj = adj or Gtk.Adjustment()
+        self._adj[k] = adj
+        self._sig[k] = adj.connect("value-changed", self._scrolled)
+
+    hadjustment = GObject.Property(type=Gtk.Adjustment, getter=lambda s: s._adj.get("h"),
+                                   setter=lambda s, v: s._put("h", v))
+    vadjustment = GObject.Property(type=Gtk.Adjustment, getter=lambda s: s._adj.get("v"),
+                                   setter=lambda s, v: s._put("v", v))
+    hscroll_policy = GObject.Property(type=Gtk.ScrollablePolicy, default=Gtk.ScrollablePolicy.MINIMUM,
+                                      getter=lambda s: s._policy["h"],
+                                      setter=lambda s, v: s._policy.__setitem__("h", v))
+    vscroll_policy = GObject.Property(type=Gtk.ScrollablePolicy, default=Gtk.ScrollablePolicy.MINIMUM,
+                                      getter=lambda s: s._policy["v"],
+                                      setter=lambda s, v: s._policy.__setitem__("v", v))
+
+    def _scrolled(self, _adj):
+        self.queue_draw()
+        if self.mouse and not self.pulling:
+            self._hovered(*self.mouse)
+
+    def offset(self):
+        h, v = self._adj.get("h"), self._adj.get("v")
+        return (h.get_value() if h else 0.0), (v.get_value() if v else 0.0)
+
+    def scroll_to(self, x=None, y=None):
+        h, v = self._adj.get("h"), self._adj.get("v")
+        if x is not None and h:
+            h.set_value(max(0.0, min(x, h.get_upper() - h.get_page_size())))
+        if y is not None and v:
+            v.set_value(max(0.0, min(y, v.get_upper() - v.get_page_size())))
+
+    def show_rect(self, x, y, w, h, margin=40.0):
+        """Scroll as little as needed to see this part of the page."""
+        k = self.scale
+        ox, oy = self.offset()
+        pw, ph = self.get_width(), self.get_height()
+        margin = min(margin, ph / 4)
+        top, bottom, left, right = y * k, (y + h) * k, x * k, (x + w) * k
+        ny = top - margin if top < oy + 4 else bottom + margin - ph if bottom > oy + ph - 4 else None
+        nx = left - 20 if left < ox else right + 20 - pw if right > ox + pw else None
+        self.scroll_to(nx, ny)
+
+    # ------------------------------------------------------------ size
+    def do_measure(self, orientation, for_size):
+        return (120, 600, -1, -1) if orientation == Gtk.Orientation.HORIZONTAL else (60, 400, -1, -1)
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.CONSTANT_SIZE
+
+    def do_size_allocate(self, width, height, _baseline):
+        if self.page is not None and width > 1:
+            if self.size[0] != width and self.size[0] and self.cost > LAZY:
+                if self.later:
+                    GLib.source_remove(self.later)
+                self.later = GLib.timeout_add(90, self._now)
+            elif self.size[0] != width or not self.size[0]:
+                self.fit(width)
+        self._bounds(width, height)
+        if self.menu is not None:
+            self.menu.present()
+
+    def _now(self):
+        self.later = 0
+        self.fit(self.get_width())
+        self._bounds(self.get_width(), self.get_height())
+        self.queue_draw()
+        return False
+
+    def relayout(self):
+        """The page changed; lay it out again for the window as it is."""
+        self.size = (0, 0)
+        self.node = None
+        self.queue_allocate()
+        self.queue_draw()
+
+    def _bounds(self, width, height):
+        h, v = self._adj.get("h"), self._adj.get("v")
+        if h is None or v is None:
             return
-        self.size += len(text)
-        self.buf.insert_with_tags_by_name(self.buf.get_end_iter(), text, *self._tags(link), *extra)
-        stripped = text.rstrip("\n")
-        if stripped:
-            self.trail = len(text) - len(stripped)
+        pw, ph = (self.page.width * self.scale, self.page.height * self.scale) if self.page is not None \
+            and self.size[0] else (width, height)
+        if pw < width + 1:
+            pw = width
+        for a, upper, size, step in ((h, pw, width, 40.0), (v, ph, height, 48.0)):
+            upper = max(upper, size)
+            a.configure(max(0.0, min(a.get_value(), upper - size)), 0.0, upper, step, size * 0.9, size)
+        if self.keep is not None:
+            n, dy = self.keep
+            self.keep = None
+            if n < len(self.page.at):
+                v.set_value(self.page.at[n][1] * self.scale - dy)
+
+    def fit(self, width):
+        """Lay the page out for a window this wide."""
+        page = self.page
+        if page is None or width < 2:
+            return
+        if self.cx is None:
+            self.cx = context_for(self.get_pango_context())
+        start = time.monotonic()
+        z = self.zoom * self.dpi
+        room = width / z
+        big = max(1.0, self.zoom, self.letters)
+        w, _h = page.fit(self.cx, room, limit=HARD_TO_READ if big < 1.05 else 0.98)
+        if page.lines is not self.lines:
+            # another window size can bring other words (some mail hides parts on phones): the old places are gone
+            if self.lines is not None and (self.anchor or self.found or self.ring >= 0):
+                self.anchor = self.focus = self.pressed = self.keep = None
+                self.ring = -1
+                at, n = self.found_at, len(self.found)
+                self.found = page.find(self.view.words) if n else []
+                self.found_at = min(at, len(self.found) - 1) if at >= 0 else -1
+            self.lines = page.lines
+            self.update_property([Gtk.AccessibleProperty.LABEL], [page.plain()[:30_000]])
+        shrink = 1.0
+        if w > room + 0.5:
+            # wide mail gets smaller to fit; when you picked bigger letters it doesn't
+            shrink = max(MIN_SCALE, min(1.0, room * big / w))
+        self.scale = z * shrink
+        self.cost = time.monotonic() - start
+        first = not self.size[0]
+        self.size = (width, self.get_height())
+        self.node = None
+        if first:
+            self.view._laid_out()
+
+    # ------------------------------------------------------------ drawing
+    def _visible(self):
+        k = self.scale or 1.0
+        _x, y = self.offset()
+        return y / k, (y + self.get_height()) / k
+
+    def do_snapshot(self, snap):
+        w, h = self.get_width(), self.get_height()
+        page = self.page
+        paper = page.paper if page is not None else self.view.empty
+        snap.append_color(_rgba(paper), _rect(0, 0, w, h))
+        if page is None or not self.size[0] or not page.root:
+            return
+        x, y = self.offset()
+        k = self.scale
+        top, bottom = self._visible()
+        if self.node is None or (page.height > WINDOW and (top < self.drawn[0] or bottom > self.drawn[1])):
+            self._draw(top, bottom)
+        snap.push_clip(_rect(0, 0, w, h))
+        snap.save()
+        snap.translate(Graphene.Point().init(-round(x), -round(y)))
+        snap.scale(k, k)
+        if self.node:
+            snap.append_node(self.node)
+        self._draw_ring(snap)
+        snap.restore()
+        snap.pop()
+
+    def _draw(self, top, bottom):
+        page = self.page
+        inner = Gtk.Snapshot()
+        native = self.get_native()
+        surface = native.get_surface() if native else None
+        device = surface.get_scale() if surface is not None else float(self.get_scale_factor())
+        p = Screen(inner, page, self.scale * device)
+        if page.height > WINDOW:
+            room = max(1500.0, WINDOW - (bottom - top)) / 2
+            self.drawn = (max(0.0, top - room), bottom + room)
+            if self.drawn[0] <= 0:
+                self.drawn = (-1.0, self.drawn[1])
+            if self.drawn[1] >= page.height:
+                self.drawn = (self.drawn[0], 1e12)
+            p.top, p.bottom = self.drawn
         else:
-            self.trail += len(text)
-        self.at_line_start = self.trail > 0
+            self.drawn = (-1e12, 1e12)
+        p.marks = self._marks()
+        try:
+            p.draw(page.root, 0.0, 0.0)
+        except Exception as e:              # a mistake of ours must not keep anybody from reading their mail
+            if page.html:
+                if not isinstance(e, RecursionError):
+                    traceback.print_exc()
+                page.give_up()
+                GLib.idle_add(lambda: (self.page is page and self.relayout(), False)[1])
+        self.node = inner.to_node() or False
 
-    def _break(self, lines=1):
-        """Start the next text on a new line; lines=2 leaves an empty line before it."""
-        self.pending_space = False
-        if self.size == 0:
-            return
-        while self.trail < lines:
-            self._insert("\n")
+    def _marks(self):
+        """What the painter should put a colour behind: the found words and the selection."""
+        out = {}
+        for i, (n, a, b) in enumerate(self.found):
+            out.setdefault(n, []).append((a, b, "now" if i == self.found_at else "found"))
+        sel = self.selection()
+        if sel:
+            (n0, i0), (n1, i1) = sel
+            lines = self.page.lines
+            for n in range(n0, n1 + 1):
+                lo, hi = i0 if n == n0 else 0, i1 if n == n1 else len(lines[n].data)
+                if lo < hi:
+                    out.setdefault(n, []).append((lo, hi, "chosen"))
+        return out
 
-    # parser
-    def handle_starttag(self, tag, attrs):
-        a = {k.lower(): (v or "") for k, v in attrs}
-        if self.skip:
-            if tag not in VOID:
-                self.skip += 1
+    def _draw_ring(self, snap):
+        if self.ring < 0 or not self.is_focus():
             return
-        st = _style(a)
-        hidden = (tag in SKIP or "hidden" in a or st.get("display") == "none" or st.get("visibility") == "hidden"
-                  or st.get("max-height") in ("0", "0px") or st.get("mso-hide") == "all")
-        if hidden:
-            if tag not in VOID:
-                self.skip = 1
-            return
-        if tag == "br":
-            self._insert("\n")
-            return
-        if tag == "hr":
-            self._break(1)
-            self._insert("—" * 24 + "\n", ("rule",))
-            return
-        if tag == "img":
-            self._image(a, st)
-            return
-        if tag in ("td", "th"):
-            if not self.at_line_start:
-                self._insert("    ")
-            self.cell_in_row += 1
-        elif tag == "tr":
-            self._break(1)
-            self.cell_in_row = 0
-        elif tag in BLOCK:
-            self._break(2 if tag in ("p", "h1", "h2", "h3", "blockquote", "ul", "ol", "table", "pre") else 1)
-        if tag == "blockquote":
-            self.quote += 1
-        if tag == "pre":
-            self.pre += 1
-        if tag in ("ul", "ol"):
-            self.lists.append([tag, 0])
-        if tag == "li":
-            if self.lists:
-                self.lists[-1][1] += 1
-                mark = "•  " if self.lists[-1][0] == "ul" else f"{self.lists[-1][1]}.  "
-            else:
-                mark = "•  "
-            self._insert(mark, ("bullet",))
-        if tag == "a":
-            href = a.get("href", "").strip()
-            name = None
-            if re.match(r"^(https?:|mailto:)", href, re.I):
-                name = self.v.link_tag(href)
-            self.links.append(name)
-        centered = (tag == "center" or a.get("align", "").lower() == "center"
-                    or st.get("text-align") == "center")
-        if centered and tag not in VOID:
-            self.center.append(tag)
-        tags = []
-        if tag in INLINE_TAGS:
-            tags.append(INLINE_TAGS[tag])
-        if tag in HEADINGS:
-            tags.append(HEADINGS[tag])
-        if tag == "pre":
-            tags.append("mono")
-        if tag == "font" and a.get("size", "").strip() in ("1", "-1", "-2"):
-            tags.append("small")
-        if tag == "font" and a.get("size", "").strip() in ("5", "6", "7", "+2", "+3"):
-            tags.append("large")
-        fw = st.get("font-weight", "")
-        if fw in ("bold", "bolder") or (fw.isdigit() and int(fw) >= 600):
-            tags.append("bold")
-        if st.get("font-style") == "italic":
-            tags.append("italic")
-        if "underline" in st.get("text-decoration", ""):
-            tags.append("underline")
-        fs = _px(st.get("font-size", "").replace("pt", ""))
-        if fs and "font-size" in st:
-            if fs >= 26:
-                tags.append("h1")
-            elif fs >= 20:
-                tags.append("h2")
-            elif fs <= 11:
-                tags.append("small")
-        if tag not in VOID:
-            # font-size:0 is a layout trick (it hides the gaps between side-by-side columns):
-            # its own loose text is hidden, but anything inside that sets a size of its own shows.
-            fsv = st.get("font-size")
-            if fsv is not None:
-                mute = fsv in ("0", "0px", "0pt", "0em", "0%")
-            else:
-                mute = bool(self.inline) and self.inline[-1][2]
-            self.inline.append((tag, tags, mute))
+        links = self.links()
+        if self.ring < len(links):
+            blue = _rgba(RING)
+            for x, y, w, h in links[self.ring][1]:
+                r = Gsk.RoundedRect()
+                r.init_from_rect(_rect(x - 2, y - 1, w + 4, h + 2), 4)
+                snap.append_border(r, [2.0] * 4, [blue] * 4)
 
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-        if tag not in VOID:
-            self.handle_endtag(tag)
+    def do_unroot(self):
+        self._close_menu()
+        if self.pulling:
+            GLib.source_remove(self.pulling)
+            self.pulling = 0
+        Gtk.Widget.do_unroot(self)
 
-    def handle_endtag(self, tag):
-        if self.skip:
-            self.skip -= 1
-            return
-        if tag in VOID:
-            return
-        # close up to the matching open tag (mail HTML is often badly nested)
-        idx = None
-        for i in range(len(self.inline) - 1, -1, -1):
-            if self.inline[i][0] == tag:
-                idx = i
-                break
-        if idx is None:
-            return
-        del self.inline[idx:]
-        if tag == "a" and self.links:
-            self.links.pop()
-        if self.center and self.center[-1] == tag:
-            self.center.pop()
-        if tag == "blockquote":
-            self.quote = max(0, self.quote - 1)
-        if tag == "pre":
-            self.pre = max(0, self.pre - 1)
-        if tag in ("ul", "ol") and self.lists:
-            self.lists.pop()
-        if tag in ("td", "th"):
-            return
-        if tag == "tr":
-            self._break(1)
-        elif tag in BLOCK:
-            self._break(2 if tag in ("p", "h1", "h2", "h3", "blockquote", "ul", "ol", "table", "pre") else 1)
+    def do_system_setting_changed(self, setting):
+        if setting in (Gtk.SystemSetting.DPI, Gtk.SystemSetting.FONT_NAME, Gtk.SystemSetting.FONT_CONFIG):
+            self.cx = None
+            if self.page is not None and self.page.root is not None:
+                self.page.forget()
+                self.relayout()
+        Gtk.Widget.do_system_setting_changed(self, setting)
 
-    def handle_data(self, data):
-        if self.skip or not data:
-            return
-        if self.inline and self.inline[-1][2]:
-            return                                  # loose text inside a font-size:0 wrapper
-        if self.pre:
-            self._insert(data)
-            return
-        text = re.sub(r"[ \t\r\n\f]+", " ", data.replace("‌", "").replace("­", ""))
-        if not text.strip():
-            if text and not self.at_line_start:
-                self.pending_space = True
-            return
-        if self.at_line_start:
-            text = text.lstrip()
-        elif self.pending_space and not text.startswith(" "):
-            self._insert(" ", link=False)
-        self.pending_space = text.endswith(" ")
-        if self.pending_space:
-            text = text.rstrip(" ")
-        self._insert(text)
+    # ------------------------------------------------------------ the selection
+    def selection(self):
+        if self.anchor is None or self.focus is None or self.anchor == self.focus:
+            return None
+        return (self.anchor, self.focus) if self.anchor < self.focus else (self.focus, self.anchor)
 
-    # pictures
-    def _image(self, a, st):
-        src = a.get("src", "").strip()
-        w = _px(a.get("width")) or _px(st.get("width"))
-        h = _px(a.get("height")) or _px(st.get("height"))
-        if (w is not None and w <= 3) or (h is not None and h <= 3):
-            return                                         # tracking dot
-        if self.n_images >= MAX_IMAGES:
-            return
-        data = None
-        low = src.lower()
-        if low.startswith("cid:"):
-            data = self.images.get(src[4:].strip("<>"))
-        elif low.startswith("data:image/") and ";base64," in low:
-            try:
-                data = base64.b64decode(src.split(",", 1)[1], validate=False)
-            except Exception:
-                data = None
-        elif low.startswith(("http://", "https://")):
-            if not self.allow_remote:
-                return
-            self.n_images += 1
-            pic = self.v.add_picture(None, w, h, self._link_now(), self._tags(link=False))
-            self._placed()
-            self.v.fetch(src, pic, w, h)
-            return
-        if not data:
-            alt = a.get("alt", "").strip()
-            if alt and len(alt) < 80:
-                self._insert(f"[{alt}]", ("dim",))
-            return
-        tex = _texture(data)
-        if tex is None:
-            return
-        self.n_images += 1
-        self.v.add_picture(tex, w, h, self._link_now(), self._tags(link=False))
-        self._placed()
+    def select(self, anchor, focus):
+        if (anchor, focus) != (self.anchor, self.focus):
+            self.anchor, self.focus = anchor, focus
+            self.repaint()
 
-    def _placed(self):
-        self.size += 1
-        self.trail = 0
-        self.at_line_start = False
-        self.pending_space = False
+    def repaint(self):
+        self.node = None
+        self.queue_draw()
 
-    def _link_now(self):
-        return self.links[-1] if self.links else None
+    def _spot(self, x, y):
+        ox, oy = self.offset()
+        return self.page.spot((x + ox) / self.scale, (y + oy) / self.scale)
+
+    def _extend(self, x, y):
+        """The mouse moved with the button down."""
+        spot = self._spot(x, y)
+        if spot is None or self.pressed is None:
+            return
+        a0, a1 = self.pressed
+        if self.unit == 1:
+            self.select(a0, spot)
+            return
+        b0, b1 = self.page.word(spot) if self.unit == 2 else self.page.paragraph(spot)
+        if b0 < a0:
+            self.select(a1, b0)
+        else:
+            self.select(a0, max(a1, b1))
+
+    def _pull(self):
+        """Keep scrolling while the mouse is held outside the window."""
+        if self.pressed is None or self.mouse is None:
+            self.pulling = 0
+            return False
+        x, y = self.mouse
+        h = self.get_height()
+        over = y if y < 0 else y - h if y > h else 0
+        if not over:
+            self.pulling = 0
+            return False
+        self.scroll_to(None, self.offset()[1] + max(-60, min(60, over * 0.5)))
+        self._extend(x, max(0, min(h, y)))
+        return True
+
+    # ------------------------------------------------------------ mouse, touch and keys
+    def _controllers(self):
+        click = Gtk.GestureClick(button=1)
+        click.connect("pressed", self._pressed)
+        click.connect("released", self._released)
+        drag = Gtk.GestureDrag(button=1)
+        drag.connect("drag-begin", self._drag_begin)
+        drag.connect("drag-update", self._drag_update)
+        drag.connect("drag-end", lambda *_: self._drag_end())
+        drag.connect("cancel", lambda *_: self._drag_end())
+        self.add_controller(click)
+        self.add_controller(drag)
+        drag.group(click)
+        right = Gtk.GestureClick(button=3)
+        right.connect("pressed", self._right)
+        self.add_controller(right)
+        hold = Gtk.GestureLongPress(touch_only=True)
+        hold.connect("pressed", self._held)
+        self.add_controller(hold)
+        move = Gtk.EventControllerMotion()
+        move.connect("motion", lambda _c, x, y: self._hovered(x, y))
+        move.connect("leave", lambda _c: self._left())
+        self.add_controller(move)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._key)
+        self.add_controller(keys)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda _c: self._set_ring(-1))
+        self.add_controller(focus)
+
+    def _link_at(self, x, y):
+        if self.page is None or not self.size[0] or not self.page.at and not self.page.areas:
+            return None
+        ox, oy = self.offset()
+        return self.page.link_at((x + ox) / self.scale, (y + oy) / self.scale)
+
+    def _pressed(self, gesture, n, x, y):
+        self.grab_focus()
+        self._set_ring(-1)
+        if self.page is None or not self.size[0]:
+            return
+        spot = self._spot(x, y)
+        if spot is None:
+            return
+        self.unit = (n - 1) % 3 + 1
+        self.column = None
+        shift = gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK
+        if shift and n == 1 and self.anchor is not None:
+            self.pressed = (self.anchor, self.anchor)
+            self.select(self.anchor, spot)
+            return
+        if self.unit == 1:
+            self.pressed = (spot, spot)
+            self.select(spot, spot)
+        else:
+            self.pressed = self.page.word(spot) if self.unit == 2 else self.page.paragraph(spot)
+            self.select(*self.pressed)
+
+    def _released(self, _gesture, n, x, y):
+        link = self._link_at(x, y)
+        if n == 1 and link and not self.selection():
+            self._follow(link)
+        self._drag_end()
+
+    def _follow(self, link):
+        """Somebody clicked a link, or pressed Enter on it."""
+        if not isinstance(link, Switch):
+            self.view.link_words = self.page.words_of(link)
+            self.view.emit("link", link)
+            return
+        ring = self.ring
+        self.page.toggle(link)                          # "Show the older messages", and the like
+        self.relayout()
+        self.fit(self.get_width())
+        if ring >= 0:
+            self._set_ring(min(ring, len(self.links()) - 1))
+
+    def _drag_begin(self, gesture, _x, _y):
+        dev = gesture.get_device()
+        if dev is not None and dev.get_source() == Gdk.InputSource.TOUCHSCREEN:
+            gesture.set_state(Gtk.EventSequenceState.DENIED)        # a finger scrolls
+
+    def _drag_update(self, gesture, dx, dy):
+        ok, x, y = gesture.get_start_point()
+        if not ok or self.pressed is None:
+            return
+        if abs(dx) + abs(dy) < 5 and not self.selection():
+            return
+        self.mouse = (x + dx, y + dy)
+        h = self.get_height()
+        self._extend(x + dx, max(0, min(h, y + dy)))
+        if not 0 <= y + dy <= h and not self.pulling:
+            self.pulling = GLib.timeout_add(30, self._pull)
+
+    def _drag_end(self):
+        self.pressed = None
+        if self.selection() and Gdk.Display.get_default() is not None:
+            text = self.view.get_selected()
+            if text:
+                self.get_primary_clipboard().set(text)
+
+    def _hovered(self, x, y):
+        self.mouse = (x, y)
+        if self.pressed is not None:
+            return
+        link = self._link_at(x, y) or ""
+        on_text = False
+        if not link and self.page is not None and self.page.at:
+            ox, oy = self.offset()
+            on_text = self.page.line_at((x + ox) / self.scale, (y + oy) / self.scale)[1]
+        self.set_cursor_from_name("pointer" if link else "text" if on_text else None)
+        self._set_hover(link)
+
+    def _left(self):
+        self.mouse = None
+        self._set_hover("")
+
+    def _set_hover(self, link):
+        link = "" if isinstance(link, Switch) else link
+        if link != self.hover:
+            self.hover = link
+            self.view.emit("hover-link", link)
+
+    def _held(self, _gesture, x, y):
+        spot = self._spot(x, y) if self.page is not None and self.size[0] else None
+        if spot is not None:
+            self.select(*self.page.word(spot))
+        self._menu(x, y)
+
+    def _right(self, _gesture, _n, x, y):
+        self.grab_focus()
+        self._menu(x, y)
+
+    def _menu(self, x, y, link=None):
+        link = link or self._link_at(x, y)
+        link = None if isinstance(link, Switch) else link
+        self.view.link_words = self.page.words_of(link) if link else ""
+        if self.view.emit("menu", x, y, link or "", bool(self.selection())):
+            return                                      # the app shows its own
+        model = Gio.Menu()
+        acts = Gio.SimpleActionGroup()
+
+        def add(label, name, fn, on=True):
+            a = Gio.SimpleAction.new(name, None)
+            a.set_enabled(on)
+            a.connect("activate", lambda *_: fn())
+            acts.add_action(a)
+            part.append(label, "mail." + name)
+        part = Gio.Menu()
+        add("Copy", "copy", self.view.copy, bool(self.selection()))
+        if link:
+            mail = link.lower().startswith("mailto:")
+            what = unquote(link[7:].split("?")[0]) if mail else link
+            add("Copy email address" if mail else "Copy link address", "copy-link",
+                lambda: self.get_clipboard().set(what))
+        model.append_section(None, part)
+        part = Gio.Menu()
+        add("Select all", "select-all", self.view.select_all, self.page is not None)
+        model.append_section(None, part)
+        self._close_menu()
+        self.insert_action_group("mail", acts)
+        self.menu = Gtk.PopoverMenu.new_from_model(model)
+        self.menu.set_has_arrow(False)
+        self.menu.set_halign(Gtk.Align.START)
+        self.menu.set_parent(self)
+        r = Gdk.Rectangle()
+        r.x, r.y, r.width, r.height = int(x), int(y), 1, 1
+        self.menu.set_pointing_to(r)
+        self.menu.connect("closed", lambda m: GLib.idle_add(self._close_menu, m))
+        self.menu.popup()
+
+    def _close_menu(self, which=None):
+        if self.menu is not None and which in (None, self.menu):
+            m, self.menu = self.menu, None
+            m.unparent()
+        return False
+
+    def links(self):
+        """[(address, rectangles)] of every link, for the Tab key."""
+        page = self.page
+        out = []
+        for n, a, b, href in page.links():
+            rects = [r for r in page.rects((n, a), (n, b)) if r[2] > 3]
+            if rects:
+                out.append((href, rects))
+        for x, y, w, h, href in page.areas:
+            if not any(o[0] == href and any(x - 1 <= r[0] <= x + w and y - 1 <= r[1] <= y + h for r in o[1]) for o in out):
+                out.append((href, [(x, y, w, h)]))
+        out.sort(key=lambda o: (round(o[1][0][1]), o[1][0][0]))
+        return out
+
+    def _set_ring(self, n):
+        if n != self.ring:
+            self.ring = n
+            self.queue_draw()
+
+    def _tab(self, way):
+        if self.page is None or not self.size[0]:
+            return False
+        links = self.links()
+        if self.ring < 0:
+            top, bottom = self._visible()
+            seen = [i for i, (_h, r) in enumerate(links) if r[0][1] + r[0][3] > top]
+            n = (seen[0] if seen else 0) if way > 0 else len(links) - 1
+        else:
+            n = self.ring + way
+        if not 0 <= n < len(links):
+            self._set_ring(-1)
+            return False                                # on to the next widget
+        self._set_ring(n)
+        self.show_rect(*links[n][1][0])
+        return True
+
+    def _key(self, _c, val, _code, state):
+        ctrl = bool(state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK))
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        if state & Gdk.ModifierType.ALT_MASK:
+            return False
+        K = Gdk
+        if val in (K.KEY_Tab, K.KEY_KP_Tab, K.KEY_ISO_Left_Tab):
+            return not ctrl and self._tab(-1 if shift or val == K.KEY_ISO_Left_Tab else 1)
+        low = chr(K.keyval_to_unicode(val) or 1).lower()
+        if ctrl and low == "a":
+            self.view.select_all()
+            return True
+        if ctrl and (low == "c" or val == K.KEY_Insert):
+            self.view.copy()
+            return True
+        if val in (K.KEY_Return, K.KEY_KP_Enter) and self.ring >= 0:
+            links = self.links()
+            if self.ring < len(links):
+                self._follow(links[self.ring][0])
+            return True
+        if val == K.KEY_Escape and (self.selection() or self.ring >= 0):
+            self._set_ring(-1)
+            self.select(None, None)
+            return True
+        if val == K.KEY_Menu or (shift and val == K.KEY_F10):
+            x, y, link = 20.0, 20.0, None
+            links = self.links() if self.ring >= 0 else []
+            if 0 <= self.ring < len(links):
+                link, (r, *_rest) = links[self.ring]
+                ox, oy = self.offset()
+                x, y = r[0] * self.scale - ox, (r[1] + r[3]) * self.scale - oy
+            self._menu(x, y, link)
+            return True
+        way = {K.KEY_Left: "left", K.KEY_Right: "right", K.KEY_Up: "up", K.KEY_Down: "down", K.KEY_Home: "home",
+               K.KEY_End: "end", K.KEY_Page_Up: "pageup", K.KEY_Page_Down: "pagedown", K.KEY_KP_Left: "left",
+               K.KEY_KP_Right: "right", K.KEY_KP_Up: "up", K.KEY_KP_Down: "down", K.KEY_KP_Home: "home",
+               K.KEY_KP_End: "end", K.KEY_KP_Page_Up: "pageup", K.KEY_KP_Page_Down: "pagedown"}.get(val)
+        if way and shift and self.page is not None and self.size[0]:
+            return self._move(way, ctrl)
+        v, h = self._adj.get("v"), self._adj.get("h")
+        if v is None:
+            return False
+        size = v.get_page_size()
+        step = {"up": -56.0, "down": 56.0, "pageup": -size * 0.9, "pagedown": size * 0.9}.get(way)
+        if val in (K.KEY_space, K.KEY_KP_Space) and not ctrl:
+            step = -size * 0.9 if shift else size * 0.9
+        if step is not None:
+            if ctrl and way in ("up", "down"):
+                return False
+            self.scroll_to(None, v.get_value() + step)
+            return True
+        if way in ("home", "end"):
+            self.scroll_to(None, 0.0 if way == "home" else v.get_upper())
+            return True
+        if way in ("left", "right") and not ctrl and h.get_upper() > h.get_page_size() + 1:
+            self.scroll_to(h.get_value() + (40 if way == "right" else -40))
+            return True
+        return False
+
+    def _move(self, way, ctrl):
+        """Shift and the arrow keys make the selection bigger or smaller."""
+        page = self.page
+        every = page.everything()
+        if every is None:
+            return False
+        if self.focus is None:
+            top, _ = self._visible()
+            n = next((i for i, (_x, y) in enumerate(page.at) if y + page.lines[i].h > top), 0)
+            self.anchor = self.focus = (n, 0)
+        at = self.focus
+        x, top, bottom = page.caret(at)
+        if way in ("up", "down", "pageup", "pagedown"):
+            x = self.column = x if self.column is None else self.column
+        else:
+            self.column = None
+        if way in ("left", "right"):
+            right = way == "right"
+            if page.lines[at[0]].style.rtl:
+                right = not right
+            at = page.step(at, 1 if right else -1, "word" if ctrl else "letter")
+        elif way in ("home", "end") and ctrl:
+            at = every[0] if way == "home" else every[1]
+        elif way in ("home", "end"):
+            for p in page.lines[at[0]].pieces:
+                for _t, _b, _base, a, b, _l, _r, _ln in p.lines():
+                    if a <= at[1] <= b:
+                        at = (at[0], a if way == "home" else b)
+                        break
+        elif way in ("up", "down"):
+            at = page.next_line(at, x, -1 if way == "up" else 1)
+        else:
+            size = self.get_height() / self.scale * 0.9
+            at = page.spot(x, top - size if way == "pageup" else bottom + size) or at
+        self.select(self.anchor, at)
+        x, top, bottom = page.caret(at)
+        self.show_rect(x, top, 1, bottom - top, 10)
+        return True
 
 
 class HtmlView(Gtk.ScrolledWindow):
-    """Read-only view of a message body. Emits "link" with the address when a link is clicked."""
-    __gsignals__ = {"link": (GObject.SignalFlags.RUN_FIRST, None, (str,))}
+    """A message. Connect "link" to open addresses; "hover-link" says what the mouse is on.
+
+    Addresses come the way a browser will read them. link_words has what the mail shows for the link that was clicked
+    last (or that the menu is for), to warn when a link says one website and goes to another.
+
+    "menu" (x, y, address or "", is something selected) comes before the right-click menu opens: return True to
+    show one of your own instead. Its actions are copy(), select_all() and the address."""
+    __gtype_name__ = "DfmHtmlView"
+    __gsignals__ = {
+        "link": (GObject.SignalFlags.RUN_LAST, None, (str,)),
+        "hover-link": (GObject.SignalFlags.RUN_LAST, None, (str,)),
+        "ready": (GObject.SignalFlags.RUN_LAST, None, ()),
+        "menu": (GObject.SignalFlags.RUN_LAST, bool, (float, float, str, bool), GObject.signal_accumulator_true_handled),
+    }
 
     def __init__(self):
-        super().__init__(vexpand=True, hexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.text = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                                 left_margin=22, right_margin=22, top_margin=18, bottom_margin=22,
-                                 pixels_below_lines=2, pixels_inside_wrap=1)
-        self.text.add_css_class("html-view")
-        self.buffer = self.text.get_buffer()
-        self._make_tags()
-        self.set_child(self.text)
-        self._links = {}
-        self._gen = 0
-        self._pending = None
-        click = Gtk.GestureClick(button=1)
-        click.connect("released", self._on_click)
-        self.text.add_controller(click)
-        motion = Gtk.EventControllerMotion()
-        motion.connect("motion", self._on_motion)
-        self.text.add_controller(motion)
-        self._hover_link = False
+        super().__init__(hexpand=True, vexpand=True)
+        self.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.empty = (1.0, 1.0, 1.0, 1.0)
+        self.canvas = _Canvas(self)
+        self.set_child(self.canvas)
+        self.turn = 0                   # goes up with every message, so late answers of older ones are dropped
+        self.job = None
+        self.blank = 0
+        self.arrived = []
+        self.batch = 0
+        self.words = ""                 # what is searched for
+        self.link_words = ""
 
-    def _make_tags(self):
-        b = self.buffer
-        # Created first so every other look (links, quotes) wins over them. They give the words
-        # a colour of their own: in dark mode the theme would otherwise draw them white on the
-        # white page, so only the blue links showed.
-        b.create_tag("ink-light", foreground="#1e1e22")
-        b.create_tag("ink-dark", foreground="#e8e8ea")
-        b.create_tag("bold", weight=Pango.Weight.BOLD)
-        b.create_tag("italic", style=Pango.Style.ITALIC)
-        b.create_tag("underline", underline=Pango.Underline.SINGLE)
-        b.create_tag("strike", strikethrough=True)
-        b.create_tag("small", scale=0.85)
-        b.create_tag("large", scale=1.2)
-        b.create_tag("h1", scale=1.6, weight=Pango.Weight.BOLD, pixels_below_lines=6)
-        b.create_tag("h2", scale=1.35, weight=Pango.Weight.BOLD, pixels_below_lines=4)
-        b.create_tag("h3", scale=1.15, weight=Pango.Weight.BOLD)
-        b.create_tag("mono", family="Consolas, Cascadia Mono, monospace")
-        b.create_tag("sup", rise=6 * Pango.SCALE, scale=0.75)
-        b.create_tag("sub", rise=-3 * Pango.SCALE, scale=0.75)
-        b.create_tag("mark", background="#fff3a0")
-        b.create_tag("link", foreground="#1c71d8", underline=Pango.Underline.SINGLE)
-        b.create_tag("dim", foreground="#77767b", scale=0.9)
-        b.create_tag("rule", foreground="#c0bfbc", justification=Gtk.Justification.CENTER)
-        b.create_tag("bullet", foreground="#5e5c64")
-        b.create_tag("center", justification=Gtk.Justification.CENTER)
-        for i in range(1, 4):
-            b.create_tag(f"quote{i}", left_margin=22 + 18 * i, foreground="#5e5c64",
-                         paragraph_background="#f6f5f4")
-        for i in range(1, 5):
-            b.create_tag(f"indent{i}", left_margin=22 + 22 * i)
-        b.create_tag("plain-quote", foreground="#77767b")
+    # ------------------------------------------------------------ showing
+    def show_html(self, html, images=None, allow_remote=False, colours=None):
+        """Show formatted mail, on white paper. images: {content id: bytes} of pictures inside the mail.
 
-    # links
-    def link_tag(self, href):
-        name = f"link-{len(self._links)}"
-        self._links[name] = href
-        self.buffer.create_tag(name)
-        return name
+        colours: {"text", "muted", "card", "accent_text", "line": CSS colours} for words, quotes, paper, links and
+        lines that the sender gave no colour. Leave it out for anything that was designed for white paper."""
+        page = Page(html or "", images=dict(images or {}), allowed=bool(allow_remote), colours=colours)
+        self._open(page, page.paper)
 
-    def _link_at(self, x, y):
-        bx, by = self.text.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
-        ok, it = self.text.get_iter_at_location(bx, by)
-        if not ok:
-            return None
-        for tag in it.get_tags():
-            name = tag.get_property("name") or ""
-            if name in self._links:
-                return self._links[name]
-        return None
+    def show_text(self, text, dark=False, colours=None):
+        """Show plain text. Web and mail addresses in it can be clicked. colours: as above, instead of our own."""
+        page = Page(text=text or "", dark=dark, colours=colours)
+        self._open(page, page.paper)
 
-    def _on_click(self, gesture, n, x, y):
-        if self.buffer.get_has_selection():
-            return
-        href = self._link_at(x, y)
-        if href:
-            self.emit("link", href)
+    def clear(self):
+        self._drop()
+        self._put(None)
 
-    def _on_motion(self, ctl, x, y):
-        over = self._link_at(x, y) is not None
-        if over != self._hover_link:
-            self._hover_link = over
-            self.text.set_cursor_from_name("pointer" if over else "text")
+    def _drop(self):
+        self.turn += 1
+        self.job = None
+        if self.blank:
+            GLib.source_remove(self.blank)
+            self.blank = 0
+        if self.batch:
+            GLib.source_remove(self.batch)
+            self.batch = 0
+        self.arrived = []
+        if self.canvas.page is not None:
+            self.canvas.page.pictures.stop()
 
-    # pictures
-    def add_picture(self, texture, w, h, link=None, tags=()):
-        buf = self.buffer
-        end = buf.get_end_iter()
-        anchor = buf.create_child_anchor(end)
-        if tags:
-            a = buf.get_iter_at_child_anchor(anchor)
-            b = a.copy()
-            b.forward_char()
-            for t in tags:
-                buf.apply_tag_by_name(t, a, b)
-        pic = Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.CONTAIN)
-        pic.add_css_class("mail-picture")
-        pic._want = (w, h)
-        if texture is not None:
-            self._set_texture(pic, texture)
-        else:
-            pic.set_size_request(min(w or 120, MAX_WIDTH), min(h or 40, 600))
-        if link and link in self._links:
-            href = self._links[link]
-            g = Gtk.GestureClick(button=1)
-            g.connect("released", lambda *_: self.emit("link", href))
-            pic.add_controller(g)
-            pic.set_cursor_from_name("pointer")
-            pic.set_tooltip_text(href if len(href) < 120 else href[:117] + "…")
-        if self._pending is not None:
-            self._pending.append((pic, anchor))      # attached once the new page is on screen
-        else:
-            self.text.add_child_at_anchor(pic, anchor)
-        return pic
-
-    def _set_texture(self, pic, texture):
-        w, h = pic._want
-        tw, th = texture.get_width(), texture.get_height()
-        if not w and not h:
-            w, h = tw, th
-        elif w and not h:
-            h = int(th * w / max(1, tw))
-        elif h and not w:
-            w = int(tw * h / max(1, th))
-        if w > MAX_WIDTH:
-            h = int(h * MAX_WIDTH / w)
-            w = MAX_WIDTH
-        pic.set_paintable(texture)
-        pic.set_size_request(max(1, w), max(1, h))
-
-    def fetch(self, url, pic, w, h):
-        gen = self._gen
+    def _open(self, page, empty):
+        self._drop()
+        turn = self.turn
+        z = self.canvas.zoom * self.canvas.dpi
+        width = (self.canvas.get_width() or 760) / z
+        done = threading.Event()
+        self.empty = empty
 
         def work():
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 DadsFam-Mail"})
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    ctype = (r.headers.get("Content-Type") or "").lower()
-                    if ctype and not ctype.startswith("image/"):
-                        return
-                    data = r.read(MAX_IMAGE_BYTES + 1)
-                if len(data) > MAX_IMAGE_BYTES:
-                    return
-            except Exception:
-                return
-            if gen != self._gen:
-                return                      # another message is showing now
-            # pictures are decoded here, off the main thread: a big photo took the window
-            # tens of milliseconds to decode and made scrolling stutter while a mail loaded
-            GLib.idle_add(done, _texture(data))
+                page.read(width)
+            finally:
+                done.set()
+                GLib.idle_add(self._read, turn)
+        self.job = (page, done)
+        _reader.submit(work)
+        if done.wait(WAIT):
+            self._read(turn)
+        else:
+            self.blank = GLib.timeout_add(BLANK_AFTER, self._blank, turn)
 
-        def done(tex):
-            if gen == self._gen:
-                if tex is not None:
-                    self._set_texture(pic, tex)
-                else:
-                    pic.set_size_request(1, 1)
-            return False
-        _fetch_pool.submit(work)
-
-    # showing
-    def clear(self):
-        self._gen += 1
-        self._job = None
-        self._links = {}
-        tt = self.buffer.get_tag_table()
-        dead = []
-        tt.foreach(lambda tag: dead.append(tag) if (tag.get_property("name") or "").startswith("link-") else None)
-        self.text.set_buffer(Gtk.TextBuffer.new(tt))      # drops the old page (and its pictures) in one go
-        for tag in dead:
-            tt.remove(tag)
-        self.buffer = self.text.get_buffer()
-        self.get_vadjustment().set_value(0)
-
-    def _begin(self):
-        """Fill a new page off screen: a buffer the view isn't showing takes text far faster."""
-        self.clear()
-        self.buffer = Gtk.TextBuffer.new(self.buffer.get_tag_table())
-        self._pending = []
-
-    def _finish(self):
-        self._trim()
-        buf = self.buffer
-        ink = "ink-dark" if self.text.has_css_class("dark") else "ink-light"
-        buf.apply_tag_by_name(ink, buf.get_start_iter(), buf.get_end_iter())
-        self.text.set_buffer(self.buffer)
-        pending, self._pending = self._pending or [], None
-        for pic, anchor in pending:
-            self.text.add_child_at_anchor(pic, anchor)
-
-    def show_html(self, html_src, images=None, allow_remote=False):
-        self.text.remove_css_class("dark")
-        self.text.add_css_class("paper-light")
-        m = re.search(r"<body[^>]*>(.*)</body>", html_src or "", re.S | re.I)
-        body = m.group(1) if m else (html_src or "")
-        pictures = sum(len(v) for v in (images or {}).values() if isinstance(v, (bytes, bytearray)))
-        if len(body) < BIG_HTML and pictures < BIG_PICTURES:
-            self._begin()
-            self._feed(_Renderer(self, images or {}, allow_remote), body)
-            self._finish()
-            return
-        # big newsletter: lay it out in the background, show it when it's ready
-        self.clear()
-        self._job = job = object()
-        images = dict(images or {})
-
-        def work():
-            rec = _Recorder()
-            self._feed(_Renderer(rec, images, allow_remote), body)
-            GLib.idle_add(self._replay, job, rec.ops)
-        _parse_pool.submit(work)
-
-    @staticmethod
-    def _feed(renderer, body):
-        try:
-            renderer.feed(body)
-            renderer.close()
-        except Exception as e:  # never fail to show something
-            print("html view:", e)
-
-    def _replay(self, job, ops):
-        if job is not getattr(self, "_job", None):
-            return False                    # another message was opened meanwhile
-        self._job = None
-        self._begin()
-        buf = self.buffer
-        tt = buf.get_tag_table()
-        pics = {}
-        for op in ops:
-            kind = op[0]
-            if kind == "t":
-                buf.insert_with_tags_by_name(buf.get_end_iter(), op[1], *op[2])
-            elif kind == "l":
-                if tt.lookup(op[1]) is None:
-                    buf.create_tag(op[1])
-                self._links[op[1]] = op[2]
-            elif kind == "p":
-                pics[op[1]] = self.add_picture(op[2], op[3], op[4], op[5], op[6])
-            elif kind == "f" and op[2] in pics:
-                self.fetch(op[1], pics[op[2]], op[3], op[4])
-        self._finish()
+    def _blank(self, turn):
+        self.blank = 0
+        if turn == self.turn and self.job is not None:
+            self._put(None)
         return False
 
-    def show_text(self, text, dark=False):
-        self._begin()
-        (self.text.add_css_class if dark else self.text.remove_css_class)("dark")
-        (self.text.remove_css_class if dark else self.text.add_css_class)("paper-light")
-        buf = self.buffer
-        link_re = re.compile(r"(https?://[^\s<>\"]+[^\s<>\".,;:!?)\]'])")
-        for line in (text or "")[:MAX_TEXT].split("\n"):
-            extra = ("plain-quote",) if line.startswith(">") else ()
-            pos = 0
-            for m in link_re.finditer(line):
-                if m.start() > pos:
-                    buf.insert_with_tags_by_name(buf.get_end_iter(), line[pos:m.start()], *extra)
-                name = self.link_tag(m.group(1))
-                buf.insert_with_tags_by_name(buf.get_end_iter(), m.group(1), "link", name, *extra)
-                pos = m.end()
-            buf.insert_with_tags_by_name(buf.get_end_iter(), line[pos:] + "\n", *extra)
-        self._finish()
+    def _read(self, turn):
+        """The worker is done with the message."""
+        if turn == self.turn and self.job is not None:
+            page, self.job = self.job[0], None
+            if self.blank:
+                GLib.source_remove(self.blank)
+                self.blank = 0
+            if page.root is None:                       # something went wrong while reading: show the words
+                page.give_up()
+            self._put(page)
+        return False
 
-    def _trim(self):
-        buf = self.buffer
-        end = buf.get_end_iter()
-        start = end.copy()
-        while start.backward_char() and start.get_char() in "\n ":
-            pass
-        if not start.is_end():
-            start.forward_char()
-            if start.compare(end) < 0:
-                buf.delete(start, end)
+    def _put(self, page):
+        c = self.canvas
+        c.page = page
+        c.anchor = c.focus = c.pressed = None
+        c.found, c.found_at, c.ring, c.keep, c.lines = [], -1, -1, None, None
+        c._set_hover("")
+        c._close_menu()
+        c.relayout()
+        for k in ("h", "v"):
+            if c._adj.get(k):
+                c._adj[k].set_value(0)
+        if page is None:
+            c.update_property([Gtk.AccessibleProperty.LABEL], [""])
 
+    def _laid_out(self):
+        """Called by the canvas after the first layout of a message (and after each change of its own)."""
+        page = self.canvas.page
+        if page is None:
+            return
+        if page.pictures.wanted:
+            turn = self.turn
+            page.pictures.start(lambda pic: self._picture(turn, pic))
+        if not getattr(page, "told", False):
+            page.told = True
+            GLib.idle_add(self._tell, self.turn)
+
+    def _tell(self, turn):
+        if turn == self.turn:
+            self.emit("ready")
+        return False
+
+    def _picture(self, turn, pic):
+        if turn == self.turn:
+            self.arrived.append(pic)
+            if not self.batch:
+                self.batch = GLib.timeout_add(70, self._pictures)
+        return False
+
+    def _pictures(self):
+        """Pictures came in. What you are reading stays where it is."""
+        self.batch = 0
+        got, self.arrived = self.arrived, []
+        c = self.canvas
+        page = c.page
+        if page is None or not got:
+            return False
+        if page.pictures_changed(got) and c.size[0]:
+            y = c.offset()[1]
+            if y > 4:
+                for n, (_x, top) in enumerate(page.at):
+                    if top * c.scale >= y:
+                        c.keep = (n, top * c.scale - y)
+                        break
+            c.relayout()
+        else:
+            c.node = None
+            c.queue_draw()
+        return False
+
+    def _finish(self):
+        """Wait for a message that is still being read; for callers that need its text now."""
+        if self.job is not None:
+            self.job[1].wait(8)
+            self._read(self.turn)
+        c = self.canvas
+        if c.page is not None and not c.size[0]:
+            c.fit(c.get_width() or 760)
+        return c.page
+
+    # ------------------------------------------------------------ text
     def get_plain(self):
-        b = self.buffer
-        return b.get_text(b.get_start_iter(), b.get_end_iter(), False).replace("￼", "")
+        """All the words of the message."""
+        page = self._finish()
+        return page.plain() if page is not None else ""
+
+    def get_selected(self):
+        sel = self.canvas.selection()
+        return self.canvas.page.text_between(*sel) if sel and self.canvas.page is not None else ""
+
+    def select_all(self):
+        page = self._finish()
+        every = page.everything() if page is not None else None
+        if every:
+            self.canvas.select(*every)
+
+    def copy(self):
+        """Put the selection on the clipboard, with its looks for programs that want them."""
+        sel = self.canvas.selection()
+        if not sel or self.canvas.page is None:
+            return False
+        text = self.get_selected()
+        rich = self.canvas.page.html_between(*sel)
+        kinds = [Gdk.ContentProvider.new_for_bytes("text/html", GLib.Bytes.new(rich.encode())),
+                 Gdk.ContentProvider.new_for_value(text)]
+        if sys.platform == "win32":                     # the name Word and Outlook look for
+            kinds.insert(0, Gdk.ContentProvider.new_for_bytes("application/x.windows.HTML Format",
+                                                              GLib.Bytes.new(windows_html(rich))))
+        self.canvas.get_clipboard().set_content(Gdk.ContentProvider.new_union(kinds))
+        return True
+
+    # ------------------------------------------------------------ zoom and find
+    def set_letters(self, size):
+        """The text size that was picked in the app (1.5: half as big again). The letters follow that by themselves."""
+        self.canvas.letters = max(0.5, min(4.0, float(size)))
+
+    def set_zoom(self, factor):
+        """1.0 is the normal size."""
+        factor = max(0.4, min(4.0, float(factor)))
+        c = self.canvas
+        if abs(factor - c.zoom) < 0.001:
+            return
+        page = c.page
+        if page is not None and page.at and c.size[0]:
+            y = c.offset()[1]
+            for n, (_x, top) in enumerate(page.at):
+                if top * c.scale >= y > 0:
+                    c.keep = (n, (top * c.scale - y) * factor / c.zoom)
+                    break
+        c.zoom = factor
+        if page is not None:
+            c.relayout()
+
+    def get_zoom(self):
+        return self.canvas.zoom
+
+    def find(self, text, forward=True):
+        """Mark the words and go to the next (or previous) place. Returns (which one, how many)."""
+        c = self.canvas
+        page = self._finish()
+        if page is None or not (text or "").strip():
+            self.find_clear()
+            return 0, 0
+        if text != self.words or not c.found:
+            self.words = text
+            c.found = page.find(text)
+            c.found_at = -1
+            if c.found:
+                top = c._visible()[0] - 1
+                at = [page.rects((n, a), (n, b)) for n, a, b in c.found[:400]]
+                seen = [i for i, r in enumerate(at) if r and r[0][1] >= top]
+                c.found_at = (seen[0] if seen else 0) if forward else (seen[0] - 1 if seen else -1) % len(c.found)
+        else:
+            c.found_at = (c.found_at + (1 if forward else -1)) % len(c.found)
+        c.repaint()
+        if not c.found:
+            return 0, 0
+        n, a, b = c.found[c.found_at]
+        r = page.rects((n, a), (n, b))
+        if r:
+            c.show_rect(*r[0], margin=120)
+        return c.found_at + 1, len(c.found)
+
+    def find_clear(self):
+        self.words = ""
+        self.canvas.found, self.canvas.found_at = [], -1
+        self.canvas.repaint()

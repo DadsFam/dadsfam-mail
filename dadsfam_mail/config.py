@@ -5,13 +5,16 @@ system keyring (see keyring.py).
 """
 import json
 import os
+import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field, asdict, fields
 
 from .paths import CONFIG_DIR
 
 CONFIG_FILE = CONFIG_DIR / "config.json"
+GOOD_FILE = CONFIG_DIR / "config.good.json"      # how it was when the app last started well
 
 ACCOUNT_COLORS = ["#3584e4", "#9141ac", "#e66100", "#2ec27e", "#e01b24",
                   "#c64600", "#1c71d8", "#26a269", "#a347ba", "#f5c211"]
@@ -34,9 +37,13 @@ class Account:
     auth: str = "password"          # password | oauth-google | oauth-microsoft
     color: str = "#3584e4"
     signature: str = ""
+    signature_html: str = ""        # the same with its formatting (empty: use the plain one)
+    aliases: list = field(default_factory=list)     # other addresses that arrive in this mailbox
     save_sent: bool = True          # append a copy of sent mail to Sent
     allow_untrusted: bool = False   # accept a certificate that doesn't match
     enabled: bool = True
+    alerts: bool = True             # tell me about new mail in this one
+    folders: dict = field(default_factory=dict)     # which folder is which, when you chose: {"sent": "INBOX.Sent Items"}
 
     @property
     def title(self):
@@ -50,12 +57,28 @@ class Account:
 
 DEFAULT_SETTINGS = {
     "compose_spellcheck": True,
+    "spell_languages": [],        # ["en_ZA", "af_ZA"]; empty = this computer's own language
+    "signature_on": True,         # put the signature in new messages ...
+    "signature_on_replies": True, # ... and in replies
+    "write_font": "",             # see clean.FONTS
+    "write_size": 15,
+    "compose_size": None,         # [width, height] of the writing window
+    "default_from": "",           # mailbox to write from when none is open ("" = the first one)
+    "mark_read": "now",           # an opened message counts as read: now | soon (3 seconds) | never
+    "after_delete": "next",       # after Delete, Archive or Move: next (message) | list
     "theme": "system",            # system | light | dark
     "check_minutes": 2,
+    "undo_send": 8,               # seconds a message waits in the Outbox, so you can still take it back
+    "download_ahead": True,       # have new mail ready before you open it
+    "keep_mail_mb": 1000,         # how much downloaded mail stays on this computer (0 = no limit)
     "run_in_background": True,
     "autostart": False,
     "remote_images": "ask",       # ask | always
     "notifications": True,
+    "alert_words": "all",         # all = who and what about | none = only that there's new mail
+    "quiet_on": False,            # no alerts between these hours
+    "quiet_from": 22,
+    "quiet_to": 7,
     "microsoft_client_id": "",
     "google_client_id": "",
     "google_client_secret": "",
@@ -95,15 +118,43 @@ DEFAULT_SETTINGS = {
     "density": "comfortable",     # comfortable | compact
     "show_previews": True,        # a line of the message under the subject
     "show_avatars": True,         # the round picture with the sender's letters
+    "show_groups": True,          # Today, Yesterday, Last week ... between the mail
     "toolbar_style": "auto",      # auto | icons | words
     "animations": True,
-    "renderer": "auto",
+    "renderer": "auto",           # auto | software  (software can help a slow graphics driver)
+    "saved_replies": [],          # [{"name", "html", "text"}]: words you send often
+    "invite_answers": {},         # meeting -> yes | maybe | no
     # shared with your other computers through each mailbox (see settingssync.py)
     "sync_rules": True,           # keep rules and blocked senders the same on every computer
     "rules_deleted": {},          # rule id -> when it was deleted (so the delete reaches them too)
     "rules_order_changed": 0,     # when the order of the rules last changed
-    "blocked_log": {},            # blocked address -> [when, still blocked?]           # auto | software  (drawing; software can help a slow graphics driver)
+    "blocked_log": {},            # blocked address -> [when, still blocked?]
 }
+
+
+def _write(path, text):
+    """Only you can read it, from its first moment; and it's never half a file."""
+    tmp = path.with_suffix(".tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)                       # (one that was left behind may have had other rights)
+    for wait in (0.02, 0.05, 0.1, 0.2, None) if sys.platform == "win32" else (None,):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:                # a virus scanner is looking at it
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def _read(path):
+    """(the text, the accounts, the settings), or ValueError when the file is damaged."""
+    words = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(words)
+        return words, [Account.from_dict(a) for a in data.get("accounts") or []], dict(data.get("settings") or {})
+    except (TypeError, AttributeError) as e:
+        raise ValueError(str(e))
 
 
 class Config:
@@ -112,22 +163,32 @@ class Config:
         self.accounts: list[Account] = []
         self.settings = dict(DEFAULT_SETTINGS)
         self.watchers = []        # fn(key) after rules or blocked senders change on this computer
+        self.repaired = ""        # "copy": the file was damaged, so last time's was used; "lost": there was none
         self.load()
 
     def load(self):
         try:
-            data = json.loads(CONFIG_FILE.read_text())
+            words, self.accounts, settings = _read(CONFIG_FILE)
         except FileNotFoundError:
             return
-        except (OSError, ValueError):
-            # keep a copy of a damaged file rather than silently losing it
+        except (OSError, ValueError) as e:
+            print("settings file damaged:", type(e).__name__)
             try:
-                CONFIG_FILE.rename(CONFIG_FILE.with_suffix(".broken.json"))
+                os.replace(CONFIG_FILE, CONFIG_FILE.with_suffix(".broken.json"))
             except OSError:
                 pass
-            return
-        self.accounts = [Account.from_dict(a) for a in data.get("accounts", [])]
-        self.settings.update(data.get("settings", {}))
+            try:
+                words, self.accounts, settings = _read(GOOD_FILE)
+                self.repaired = "copy"
+            except (OSError, ValueError):
+                self.repaired = "lost"
+                return
+        self.settings.update(settings)
+        if self.accounts:
+            try:
+                _write(CONFIG_FILE if self.repaired else GOOD_FILE, words)
+            except OSError as e:
+                print("settings copy:", e)
         rules = self.settings.get("rules") or []
         if any("conditions" not in r for r in rules):
             from .rules import upgrade_all
@@ -137,10 +198,7 @@ class Config:
         with self._lock:
             data = {"accounts": [asdict(a) for a in self.accounts],
                     "settings": self.settings}
-            tmp = CONFIG_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=2))
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, CONFIG_FILE)
+            _write(CONFIG_FILE, json.dumps(data, indent=2))
 
     def get(self, key):
         return self.settings.get(key, DEFAULT_SETTINGS.get(key))
@@ -182,6 +240,10 @@ class Config:
                 return a
         return None
 
+    def my_addresses(self):
+        """Every address that's yours, in small letters."""
+        return {e.strip().lower() for a in self.accounts for e in [a.email] + list(a.aliases or []) if e and e.strip()}
+
     def next_color(self):
         used = {a.color for a in self.accounts}
         for c in ACCOUNT_COLORS:
@@ -195,11 +257,23 @@ class Config:
             self.save()
 
     def update_account(self, account):
+        """The account keeps being the same object, so everything that holds on to it sees the change."""
         with self._lock:
-            for i, a in enumerate(self.accounts):
-                if a.id == account.id:
-                    self.accounts[i] = account
+            for a in self.accounts:
+                if a.id == account.id and a is not account:
+                    vars(a).update({k: v for k, v in vars(account).items()})
             self.save()
+
+    def move_account(self, account_id, by):
+        """Up (-1) or down (1) in the folder column."""
+        with self._lock:
+            i = next((n for n, a in enumerate(self.accounts) if a.id == account_id), -1)
+            j = i + by
+            if i < 0 or not 0 <= j < len(self.accounts):
+                return False
+            self.accounts[i], self.accounts[j] = self.accounts[j], self.accounts[i]
+            self.save()
+        return True
 
     def remove_account(self, account_id):
         with self._lock:

@@ -1,28 +1,12 @@
-/* Loaded only when the window is drawn by the processor (Windows safe drawing).
-   Soft shadows and fades are slow to draw that way, so they're swapped for flat edges. */
-.compose-button, .compose-button:hover, .send-button, .gradient-pill, .provider-card,
-.provider-card:hover, .filter-chip:checked, .drag-chip, .unread-dot,
-.format-bar button:checked, .format-bar button:checked:hover,
-.ribbon-toggle:checked, .ribbon-toggle:checked:hover {
-  box-shadow: none;
-  transition: none;
-}
-.reader-card, .paper { box-shadow: none; border: 1px solid alpha(currentColor, 0.12); }
-.paper.dark-paper { border-color: alpha(white, 0.10); }
-.ribbon-button, .message-row { transition: none; }
-.bulk-icon { -gtk-icon-shadow: none; }
-
-/* 1.4.8: rounded rows are the slowest thing to draw this way (each one is cut out with a curved
-   mask). Square rows draw about three times faster, so lists scroll and switch smoothly. */
-.message-row, listview > row, list > row, .navigation-sidebar > row, .thread-card { border-radius: 0; }
+/* Loaded only when the window is drawn by the processor (Windows' safe drawing).
+   The window's own rounded, see-through edge and the soft shadows are the slow part: together about a third of every
+   picture. Everything else keeps its shape, because that costs next to nothing. (measured with the 2.0 look) */
 * { transition: none; -gtk-icon-shadow: none; }
-
-/* 1.4.9: the window's own rounded corners and soft outer shadow are redrawn with every frame
-   (the whole window is cut out with a curved mask). Square edges draw about a fifth faster. */
+.primary, popover > contents, popover.background > contents, popover.menu > contents, toast, .logo-glow { box-shadow: none; }
+popover > contents, toast { border: 1px solid @df_line_strong; }
 window.csd, window.csd:backdrop, window.csd.maximized, window.csd.tiled, window.solid-csd {
   box-shadow: none;
   border-radius: 0;
   outline: none;
 }
 window.csd headerbar, window.csd .titlebar { border-radius: 0; }
-popover > contents, popover.background > contents, popover.menu > contents { box-shadow: none; }

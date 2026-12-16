@@ -1,790 +1,1053 @@
-"""Writing, replying and forwarding."""
-import json
+"""Writing a message: new, a reply, passed on, a draft you open again, or one you took back from the Outbox.
+
+Nothing here can get lost. What you type is kept on this computer every few seconds, closing the window keeps it in
+Drafts, and a message you send waits in the Outbox for a moment so you can still take it back."""
+import dataclasses
 import os
 import re
 import time
-from email.utils import getaddresses
+import uuid
 
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
-from . import mime
-from .editor import RichEditor, html_to_plain, sanitize, text_to_html
-from .ui_util import esc, css_color_class, label, long_date
-from .widgets import big_button, big_menu, big_toggle, ribbon_box
+from . import addresses, mime
+from .clean import for_mail, html_to_plain, own_words, sanitize, text_to_html, unwrap
+from .copies import with_looks
+from .editor import RichEditor, light_picture
+from .files import tile
+from .people import PeopleLine
+from .times import sections as time_sections, when_words
+from .ui_util import css_color_class, fit_on_screen, long_date, mailto_parts
+from .widgets import (Item, Note, ToolRow, WrapBox, ask, box, busy, empty, icon, line, menu_button, name_it, picture_button, restyle, slide,
+                      text, toast, tool)
 
-EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
-
-
-def parse_recipients(text):
-    pairs, bad = [], []
-    # Python's strict address parser gives up on a stray comma ("a@b.co," or "a,,b"), so tidy first.
-    text = re.sub(r"(\s*,\s*)+", ", ", (text or "").replace(";", ",")).strip().strip(",").strip()
-    found = getaddresses([text]) if text else []
-    if text and not any(addr for _, addr in found):
-        found = [x for part in text.split(",") for x in getaddresses([part])]
-    for name, addr in found:
-        addr = addr.strip()
-        if not addr and not name:
-            continue
-        if not EMAIL_RE.match(addr):
-            bad.append(addr or name)
-        else:
-            pairs.append((name.strip(), addr))
-    return pairs, bad
+BIG = 20 * 1024 * 1024                # many mail servers refuse more than 20 to 25 MB
+PHOTO = {"jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"}
+MENTIONS = re.compile(r"\b(attach(ed|ment|ments|ing)?|enclosed|aangeheg(te)?|aanhegsels?|bylaes?|hierby)\b", re.I)
 
 
-class AddressCompleter:
-    """A small suggestion list under an address row."""
+class File:
+    """Something that goes along: a file on this computer, or one that came with another message."""
 
-    def __init__(self, row, known):
-        self.row = row
-        self.known = known
-        self.pop = Gtk.Popover(autohide=False, has_arrow=False, position=Gtk.PositionType.BOTTOM)
-        self.pop.set_parent(row)
-        self.list = Gtk.ListBox()
-        self.list.add_css_class("navigation-sidebar")
-        self.list.connect("row-activated", self._pick)
-        self.pop.set_child(self.list)
-        row.connect("changed", self._changed)
-        key = Gtk.EventControllerKey()
-        key.connect("key-pressed", self._key)
-        row.add_controller(key)
-        focus = Gtk.EventControllerFocus()
-        focus.connect("leave", lambda *_: GLib.timeout_add(150, self._hide))
-        row.add_controller(focus)
-        self._setting = False
+    def __init__(self, path=None, att=None):
+        self.path, self.att = path, att
+        self.name = att.filename if att else os.path.basename(path)
 
-    def _hide(self):
-        self.pop.popdown()
-        return False
+    @property
+    def size(self):
+        if self.att:
+            return self.att.size
+        try:
+            return os.path.getsize(self.path)
+        except OSError:
+            return 0
 
-    def _token(self):
-        text = self.row.get_text()
-        return text.split(",")[-1].strip()
+    @property
+    def is_photo(self):
+        return self.name.rsplit(".", 1)[-1].lower() in PHOTO
 
-    def _changed(self, *_):
-        if self._setting:
-            return
-        tok = self._token().lower()
-        child = self.list.get_first_child()
-        while child:
-            nxt = child.get_next_sibling()
-            self.list.remove(child)
-            child = nxt
-        if len(tok) < 2:
-            self.pop.popdown()
-            return
-        hits = [(n, a) for n, a in self.known if tok in a.lower() or tok in (n or "").lower()][:6]
-        if not hits:
-            self.pop.popdown()
-            return
-        for n, a in hits:
-            r = Gtk.ListBoxRow()
-            r.pair = (n, a)
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=2, margin_bottom=2)
-            box.append(label(n or a, css=("heading",)))
-            if n:
-                box.append(label(a, css=("dim-label", "caption")))
-            r.set_child(box)
-            self.list.append(r)
-        self.pop.popup()
+    def read(self):
+        if self.att:
+            return self.att.data
+        with open(self.path, "rb") as f:
+            return f.read()
 
-    def _key(self, ctrl, keyval, code, state):
-        from gi.repository import Gdk
-        if not self.pop.get_visible():
-            return False
-        if keyval in (Gdk.KEY_Down, Gdk.KEY_Tab):
-            first = self.list.get_row_at_index(0)
-            if first:
-                self._pick(self.list, first)
-                return True
-        if keyval == Gdk.KEY_Escape:
-            self.pop.popdown()
-            return True
-        return False
 
-    def _pick(self, lb, row):
-        n, a = row.pair
-        parts = [p.strip() for p in self.row.get_text().split(",")[:-1] if p.strip()]
-        parts.append(mime.fmt_addresses([(n, a)]))
-        self._setting = True
-        self.row.set_text(", ".join(parts) + ", ")
-        self.row.set_position(-1)
-        self._setting = False
-        self.pop.popdown()
+def build(job, draft=False, paths=True):
+    """(message, everybody who gets it) from what _collect() gathered. Runs in the background, so it can take its time."""
+    files = job["files"]
+    extra = [(x, a) for x, a in job["typed"]] if draft else []
+    to = job["to"] + [("", a) for x, a in extra if x == "to"]
+    cc = job["cc"] + [("", a) for x, a in extra if x == "cc"]
+    bcc = job["bcc"] + [("", a) for x, a in extra if x == "bcc"]
+    return mime.build_message(
+        job["account"], to, cc, bcc, job["subject"], html_to_plain(for_mail(job["html"])), [f.path for f in files if f.path] if paths else [],
+        job["reply"], job["refs"], [f.att for f in files if f.att], body_html=None if job["plain"] and not draft else for_mail(job["html"]),
+        important=job["important"], read_receipt=job["receipt"], draft=draft, look=job["look"])
 
 
 class ComposeWindow(Adw.ApplicationWindow):
-    def __init__(self, app, account=None, mode="new", original=None, orig_key=None, mailto=None):
-        super().__init__(application=app, default_width=820, default_height=760)
-        self.app = app
-        self.mode = mode
-        from .zoom import attach as _zoom
-        _zoom(self, app)
-        self.original = original      # ParsedMessage
-        self.orig_key = orig_key      # (account, folder, uid)
-        self.attachments = []         # file paths
-        self.forward_parts = []       # Attachment objects carried over
-        self.draft_key = orig_key if mode == "draft" else None
-        self.sending = False
-        self.dirty = False
-        accounts = [a for a in app.config.accounts if a.enabled]
-        self.accounts = accounts
-        if account is None and orig_key:
-            account = app.config.account(orig_key[0])
-        account = account or (accounts[0] if accounts else None)
+    __gtype_name__ = "DfmCompose"
 
-        self.set_title("New message")
-        self.toasts = Adw.ToastOverlay()
-        tv = Adw.ToolbarView()
-        self.toasts.set_child(tv)
-        self.set_content(self.toasts)
+    def __init__(self, app, mode="new", original=None, orig_key=None, account=None, mailto=None, again=None):
+        cfg = app.config
+        size = cfg.get("compose_size") or [880, 760]
+        super().__init__(application=app, title="New message", default_width=max(480, int(size[0])), default_height=max(420, int(size[1])))
+        self.app, self.mode, self.original, self.orig_key = app, mode, original, orig_key
+        self.draft_id = uuid.uuid4().hex
+        self.draft_key = None                 # (account, folder, uid) of the draft this was opened from
+        self.answered = None                  # (account, folder, uid) of the message this answers
+        self.reply = self.refs = None         # its Message-ID and those before it
+        self.files = []
+        self.important = self.receipt = self.plain = False
+        self.dirty = self.sending = self.done = False
+        self.only_copy = again is not None    # back from the Outbox or after a crash: it's nowhere else
+        self._timer = 0
+        self._html = ""
+        self._sure = set()                    # questions you already answered
+
+        self.senders = [(a, e) for a in cfg.accounts if a.enabled for e in [a.email] + list(getattr(a, "aliases", None) or [])]
+        acc = account or (cfg.account(orig_key[0]) if orig_key else None)
+        self.sender = next((s for s in self.senders if acc is not None and s[0].id == acc.id), self.senders[0] if self.senders else None)
+        self._build()
+        self.set_size_request(360, 380)
+        from .zoom import attach as zoom
+        zoom(self, app)
+        self._keys()
+        self.connect("close-request", self._on_close)
+        app.writing.append(self)
+        self._fill(mode, original, orig_key, mailto, again)
+        self.editor.when_loaded(self._ready)
+        self.connect("map", lambda *_: GLib.idle_add(lambda: (fit_on_screen(self), False)[1]))
+
+    # ------------------------------------------------------------ what it looks like
+    def _build(self):
         hb = Adw.HeaderBar()
         self.title = Adw.WindowTitle(title="New message")
         hb.set_title_widget(self.title)
-        self.spinner = Gtk.Spinner()
-        hb.pack_end(self.spinner)
-        tv.add_top_bar(hb)
 
-        # every action as a big button with its word on it
-        bar = ribbon_box(margin_top=4, margin_bottom=6)
-        self.send_btn = big_button("mail-send-symbolic", "Send", "Send it now (Ctrl+Enter)",
-                                   css=("send-button", "suggested-action"))
-        self.send_btn.connect("clicked", lambda *_: self.send())
-        bar.append(self.send_btn)
-        self.attach_btn = big_button("mail-attachment-symbolic", "Attach files", "Add files to send with it")
-        self.attach_btn.connect("clicked", self._pick_files)
-        bar.append(self.attach_btn)
-        self.picture_btn = big_button("insert-image-symbolic", "Add a picture",
-                                      "Put a picture inside the message itself")
-        self.picture_btn.connect("clicked", lambda *_: self.editor.pick_picture())
-        bar.append(self.picture_btn)
-        self.save_btn = big_button("document-save-symbolic", "Save draft",
-                                   "Keep it in Drafts and finish it later (Ctrl+S)")
-        self.save_btn.connect("clicked", lambda *_: self.save_draft())
-        bar.append(self.save_btn)
-        self.discard_btn = big_button("user-trash-symbolic", "Discard", "Throw this message away",
-                                      css=("destructive-action-hover",))
-        self.discard_btn.connect("clicked", lambda *_: self.discard())
-        bar.append(self.discard_btn)
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        self.ccbcc_btn = big_toggle("contact-new-symbolic", "Cc and Bcc",
-                                    "Show the Cc (copy) and Bcc (hidden copy) lines")
-        bar.append(self.ccbcc_btn)
-        self.important_btn = big_toggle("starred-symbolic", "Important",
-                                        "Mark it as important, so it stands out for the people who get it")
-        self.important_btn.connect("toggled", self._touch)
-        bar.append(self.important_btn)
-        self.receipt_btn = big_toggle("mail-read-symbolic", "Read receipt",
-                                      "Ask them to let you know when they've opened it "
-                                      "(their mail program may ask them first, or ignore it)")
-        self.receipt_btn.connect("toggled", self._touch)
-        bar.append(self.receipt_btn)
-        self.spell_btn = big_toggle("tools-check-spelling-symbolic", "Spell check",
-                                    "Red lines under misspelled words. Right-click a word for suggestions.")
-        self.spell_btn.set_active(bool(app.config.get("compose_spellcheck")))
-        bar.append(self.spell_btn)
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        self.sig_btn = big_menu("document-edit-symbolic", "Signature", "Add, take out or change your signature",
-                                popover=self._signature_popover())
-        bar.append(self.sig_btn)
-        self.settings_btn = big_button("emblem-system-symbolic", "Mailbox settings",
-                                       "Change your name, signature and server settings for this mailbox")
-        self.settings_btn.connect("clicked", lambda *_: self._open_settings())
-        bar.append(self.settings_btn)
-        tv.add_top_bar(bar)
+        self.b_send = tool("send", "Send", "Send it (Ctrl+Enter)", self.send, css=("primary", "write"), size=19)
+        self.b_send.set_valign(Gtk.Align.CENTER)
+        self.tools = row = ToolRow()
+        row.set_hexpand(True)
+        self.b_files = row.add(tool("paperclip", "Attach files", "Files and photos to send with it", self.pick_files, stacked=True))
+        row.add(menu_button("clock", "Send later", "Pick when it goes out",
+                            lambda: time_sections(self.send_at, self, "Send later", "Send it then", "It goes if this computer is on then"), stacked=True, width=270), 3,
+                lambda: Item("Send later", "clock", more=lambda: time_sections(self.send_at, self, "Send later", "Send it then", "It goes if this computer is on then")))
+        row.add(menu_button("signature", "Signature", "Put in, take out or change your signature", self._signature_menu, stacked=True), 2,
+                lambda: Item("Signature", "signature", more=self._signature_menu))
+        row.add(menu_button("bubble-text", "Saved replies", "Words you send often", self._replies_menu, stacked=True, width=280), 4,
+                lambda: Item("Saved replies", "bubble-text", more=self._replies_menu))
+        row.add(menu_button("menu", "More", "More you can do", self._more_menu, stacked=True, width=290))
+        row.add(line())
+        row.add(tool("trash", "Throw away", "Throw this message away", self.throw_away, css=("flat", "danger"), stacked=True), 1,
+                lambda: Item("Throw away", "trash", self.throw_away, danger=True))
+        bar = box(self.b_send, row, gap=8, margin_start=14, margin_end=12, margin_bottom=8)
 
-        scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        clamp = Adw.Clamp(maximum_size=900, margin_start=14, margin_end=14, margin_top=10, margin_bottom=14)
-        scroller.set_child(clamp)
-        tv.set_content(scroller)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        clamp.set_child(col)
+        # who and what
+        store = self.app.store
+        self.from_line = box(gap=10, css="compose-line")
+        what = text("From", "what")
+        self.b_from = menu_button(None, "", "Which mailbox sends it", self._from_menu, arrow=True, width=300)
+        self.b_from.face.words.set_ellipsize(3)
+        self.from_dot = box(css="dot", valign=Gtk.Align.CENTER)
+        self.b_from.face.prepend(self.from_dot)
+        self.from_line.append(what)
+        self.from_line.append(self.b_from)
+        self.to = PeopleLine(store, "To", "A name or an email address")
+        self.cc = PeopleLine(store, "Cc", "These people get a copy, and everybody sees that")
+        self.bcc = PeopleLine(store, "Bcc", "These people get a copy, and nobody else sees that")
+        for x in (self.to, self.cc, self.bcc):
+            x.lines = [self.to, self.cc, self.bcc]
+            x.connect("changed", self._touched)
+            x.connect("changed", self._look_for_slips)
+            x.connect("added", self._added)
+        self.b_cc = tool(None, "Cc", "Give somebody a copy", lambda: self._show_line(self.cc), css=("link-like",))
+        self.b_bcc = tool(None, "Bcc", "Give somebody a copy that nobody else sees", lambda: self._show_line(self.bcc), css=("link-like",))
+        self.to.side.append(self.b_cc)
+        self.to.side.append(self.b_bcc)
+        for x in (self.cc, self.bcc):
+            x.set_visible(False)
+            x.side.append(picture_button("close", f"Take the {x.title} line away", lambda x=x: self._hide_line(x), size=13))
+        self.subject = Gtk.Text(placeholder_text="What is it about?", hexpand=True, valign=Gtk.Align.CENTER)
+        self.subject.add_css_class("subject-entry")
+        name_it(self.subject, "Subject")
+        self.subject.connect("changed", lambda *_: (self._touched(), self._retitle()))
+        self.subject.connect("activate", lambda *_: self.editor.focus_text())
+        self.flag = box(icon("flag", 14), text("Important", "small"), gap=5, css=("badge", "warn"), valign=Gtk.Align.CENTER)
+        self.flag.append(picture_button("close", "Not so important after all", lambda: self._set("important", False), size=11))
+        self.flag.set_visible(False)
+        subject = box(text("Subject", "what"), self.subject, self.flag, gap=10, css="compose-line")
 
-        fields = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        fields.add_css_class("boxed-list")
-        col.append(fields)
-        self.from_row = Adw.ComboRow(title="From")
-        names = Gtk.StringList()
-        for a in accounts:
-            names.append(f"{a.display_name or a.title} <{a.email}>")
-        self.from_row.set_model(names)
-        if account in accounts:
-            self.from_row.set_selected(accounts.index(account))
-        self.from_row.set_visible(len(accounts) > 1)
-        fields.append(self.from_row)
-        known = app.store.known_addresses()
-        self.to_row = Adw.EntryRow(title="To")
-        self.cc_row = Adw.EntryRow(title="Cc")
-        self.bcc_row = Adw.EntryRow(title="Bcc (hidden copy)")
-        self.subject_row = Adw.EntryRow(title="Subject")
-        self.completers = [AddressCompleter(r, known) for r in (self.to_row, self.cc_row, self.bcc_row)]
-        ccbtn = Gtk.Button(label="Add Cc / Bcc", valign=Gtk.Align.CENTER)
-        ccbtn.add_css_class("pill")
-        ccbtn.add_css_class("small-pill")
-        ccbtn.connect("clicked", lambda b: self.ccbcc_btn.set_active(True))
-        self.ccbtn = ccbtn
-        self.to_row.add_suffix(ccbtn)
-        self.ccbcc_btn.connect("toggled", lambda b: self._show_ccbcc(b.get_active()))
-        self.cc_row.set_visible(False)
-        self.bcc_row.set_visible(False)
-        for r in (self.to_row, self.cc_row, self.bcc_row, self.subject_row):
-            fields.append(r)
-            r.connect("changed", self._touch)
-        self.subject_row.connect("changed", lambda r: self._retitle())
-
-        # attached files: a heading with the total, a size warning, then one card per file
-        self.attach_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
-        self.attach_box.add_css_class("attach-area")
-        head = Gtk.Box(spacing=8)
-        head.append(Gtk.Image(icon_name="mail-attachment-symbolic"))
-        self.attach_title = label("", css=("heading",))
-        head.append(self.attach_title)
-        self.attach_box.append(head)
-        self.size_warn = label("", css=("size-warning",), wrap=True)
-        self.size_warn.set_visible(False)
-        self.attach_box.append(self.size_warn)
-        self.attach_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3,
-                                       min_children_per_line=1, column_spacing=8, row_spacing=8,
-                                       homogeneous=False)
-        self.attach_box.append(self.attach_flow)
-        col.append(self.attach_box)
-
-        card = Gtk.Box()
-        card.add_css_class("card")
-        card.add_css_class("editor-card")
-        card.set_overflow(Gtk.Overflow.HIDDEN)
+        self.files_box = WrapBox(gap=8, row_gap=8, margin_start=16, margin_end=16, margin_top=10, margin_bottom=2)
+        self.files_slide = slide(self.files_box)
+        self.notes = box(vertical=True, margin_start=14, margin_end=14)
+        self.big = Note("warning", "warn", buttons=[])
+        self.b_smaller = tool("image", "Make the photos smaller", "Still sharp on any screen, and much quicker to send", self.make_smaller, css=("soft-button",))
+        self.big.side.append(self.b_smaller)
+        self.big_slide = slide(self.big)
+        self.slip = Note("help", "info")
+        self.slip_slide = slide(self.slip)
+        self._typed, self._fine, self._asking = [], set(), None
+        for s in (self.slip_slide, self.big_slide):
+            s.get_child().set_margin_top(8)
+            self.notes.append(s)
         self.editor = RichEditor()
-        self.editor.set_hexpand(True)
-        self.editor.connect("changed", self._touch)
-        self.editor.connect("files-dropped", lambda e, paths: self._add_paths(paths))
-        self.editor.connect("notice", lambda e, text: self.toast(text, timeout=6))
-        self.editor.set_spellcheck(self.spell_btn.get_active())
-        self.spell_btn.connect("toggled", self._spell_toggled)
-        if getattr(self.editor, "picture_btn", None):
-            self.editor.picture_btn.set_visible(False)   # it's on the big row above already
-        if not self.editor.rich:
-            self.picture_btn.set_visible(False)
-            self.spell_btn.set_visible(False)
-        elif not getattr(self.editor, "spell_supported", True):
-            self.spell_btn.set_visible(False)
-        card.append(self.editor)
-        col.append(card)
+        self.editor.set_vexpand(True)
+        self.editor.connect("changed", self._touched)
+        self.editor.connect("notice", lambda _e, words: self.toast(words, timeout=8))
+        self.editor.set_spellcheck(bool(self.app.config.get("compose_spellcheck")))
+        self.plain_note = Note("text-clear", "info", words="This goes out as plain words: no bold, colours or pictures.",
+                               buttons=[tool(None, "Use formatting", None, lambda: self._set("plain", False), css=("soft-button",))])
+        self.plain_slide = slide(self.plain_note)
+        self.plain_note.set_margin_top(8)
+        self.notes.append(self.plain_slide)
+
+        self.tail, self.tail_box = "", box(vertical=True, css="tail", visible=False)
+        sheet = box(self.from_line, self.to, self.cc, self.bcc, subject, self.files_slide, self.notes, self.editor, self.tail_box, vertical=True,
+                    css="sheet", margin_start=12, margin_end=12, margin_bottom=12, vexpand=True)
+        sheet.set_overflow(Gtk.Overflow.HIDDEN)
+        self.drop_here = box(box(icon("paperclip", 44, "accent-text"), text("Drop it here to send it along", "big-title", xalign=0.5), vertical=True, gap=14,
+                                 halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, vexpand=True, hexpand=True),
+                             css="drop-here", margin_start=12, margin_end=12, margin_bottom=12, visible=False, can_target=False)
+        over = Gtk.Overlay()
+        over.set_child(sheet)
+        over.add_overlay(self.drop_here)
+        tv = Adw.ToolbarView(content=box(bar, over, vertical=True))
+        tv.add_top_bar(hb)
+        self.toasts = Adw.ToastOverlay(child=tv)
+        self.set_content(self.toasts)
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        drop.connect("drop", lambda t, v, x, y: (self._add_paths([f.get_path() for f in v.get_files()
-                                                                    if f.get_path()]), True)[1])
+        drop.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        drop.connect("enter", lambda *_: (self.drop_here.set_visible(True), Gdk.DragAction.COPY)[1])
+        drop.connect("leave", lambda *_: self.drop_here.set_visible(False))
+        drop.connect("drop", self._dropped)
         self.toasts.add_controller(drop)
+        self._show_sender()
 
-        key = Gtk.ShortcutController()
-        key.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        key.add_shortcut(Gtk.Shortcut(trigger=Gtk.ShortcutTrigger.parse_string("<Control>Return"),
-                                      action=Gtk.CallbackAction.new(lambda *a: (self.send(), True)[1])))
-        key.add_shortcut(Gtk.Shortcut(trigger=Gtk.ShortcutTrigger.parse_string("<Control>s"),
-                                      action=Gtk.CallbackAction.new(lambda *a: (self.save_draft(), True)[1])))
-        key.add_shortcut(Gtk.Shortcut(trigger=Gtk.ShortcutTrigger.parse_string("Escape"),
-                                      action=Gtk.CallbackAction.new(lambda *a: (self.close(), True)[1])))
-        self.add_controller(key)
-        self.connect("close-request", self._on_close)
+    def _keys(self):
+        from .widgets import shortcut
+        for keys, run in (("<Control>Return|<Control>KP_Enter", self.send), ("<Control>s", self._save_key), ("<Control>w", self.close)):
+            shortcut(self, keys, run, capture=True)
+        # from the subject straight on to the message (the buttons in between are one Shift+Tab back)
+        shortcut(self.subject, "Tab", self.editor.focus_text, scope=Gtk.ShortcutScope.LOCAL, capture=True)
+        if not self.editor.native:
+            for k, cmd in (("b", "bold"), ("i", "italic"), ("u", "underline")):
+                shortcut(self.editor, f"<Control>{k}", lambda c=cmd: self.editor.exec(c), capture=True)
 
-        self.started_from_draft = mode == "draft"
-        self.saved_at = None
-        self._prefill(account, mailto)
-        self.dirty = False
-        GLib.idle_add(self._focus_first)
-        self._autosave_id = GLib.timeout_add_seconds(self.AUTOSAVE_SECONDS, self._autosave)
-        self.connect("destroy", lambda *_: GLib.source_remove(self._autosave_id) if self._autosave_id else None)
-
-    AUTOSAVE_SECONDS = 90
-
-    # the big row
-    def _show_ccbcc(self, on):
-        self.cc_row.set_visible(on or bool(self.cc_row.get_text().strip()))
-        self.bcc_row.set_visible(on or bool(self.bcc_row.get_text().strip()))
-        self.ccbtn.set_visible(not (self.cc_row.get_visible() and self.bcc_row.get_visible()))
-        if on:
-            self.cc_row.grab_focus()
-
-    def _spell_toggled(self, btn):
-        self.editor.set_spellcheck(btn.get_active())
-        self.app.config.set("compose_spellcheck", btn.get_active())
-
-    def _signature_popover(self):
-        pop = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=8, margin_end=8,
-                      margin_top=8, margin_bottom=8)
-        for text, icon, fn in (("Add my signature", "list-add-symbolic", self.add_signature),
-                               ("Take my signature out", "list-remove-symbolic", self.remove_signature),
-                               ("Change my signature…", "document-edit-symbolic", self._open_settings)):
-            b = Gtk.Button()
-            b.set_child(Adw.ButtonContent(icon_name=icon, label=text))
-            b.add_css_class("flat")
-            b.add_css_class("menu-line")
-            b.connect("clicked", lambda _b, f=fn: (pop.popdown(), f()))
-            box.append(b)
-        pop.set_child(box)
-        return pop
-
-    def add_signature(self):
-        acc = self.account
-        sig = (acc.signature or "").strip() if acc else ""
-        if not sig:
-            self.toast("This mailbox has no signature yet. Press Mailbox settings to write one.", timeout=6)
-            return
-        if not self.editor.rich:
-            self.editor.text.get_buffer().insert_at_cursor(self._signature(acc))
-            return
-        if getattr(self.editor, "native", False):
-            self.editor.set_signature(self._signature_html(acc))
-            self._touch()
-            return
-        html_sig = json.dumps(self._signature_html(acc))
-        # replace the one that's there (it may be another mailbox's), or put it after what you wrote
-        self.editor.run_js(
-            "var old = document.querySelector('.dfm-sig'); var t = document.createElement('div');"
-            f"t.innerHTML = {html_sig}; var sig = t.querySelector('.dfm-sig');"
-            "if (old) { old.replaceWith(sig); } else {"
-            " var q = document.querySelector('blockquote'); var at = q;"
-            " while (at && at.parentNode !== document.body) at = at.parentNode;"
-            " if (at && at.previousSibling) at = at.previousSibling;"
-            " while (t.firstChild) document.body.insertBefore(t.firstChild, at || null); }")
-        self._touch()
-
-    def remove_signature(self):
-        if not self.editor.rich:
-            buf = self.editor.text.get_buffer()
-            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
-            sig = self._signature(self.account)
-            if sig and sig in text:
-                buf.set_text(text.replace(sig, "", 1))
-            return
-        if getattr(self.editor, "native", False):
-            self.editor.remove_signature()
-        else:
-            self.editor.run_js("var s = document.querySelector('.dfm-sig'); if (s) s.remove();")
-        self._touch()
-
-    def _open_settings(self):
-        acc = self.account
-        if not acc:
-            self.app.window.add_account()
-            return
-        from .account_dialog import AccountDialog
-
-        def done(*_):
-            # a changed name or signature shows straight away
-            self.accounts = [a for a in self.app.config.accounts if a.enabled]
-        AccountDialog(self.app, acc, done).present(self)
-
-    def discard(self):
-        saved = self.draft_key is not None
-        dlg = Adw.AlertDialog(heading="Throw this message away?",
-                              body=("The copy saved in Drafts goes to the Bin too." if saved
-                                    else "What you wrote here is lost."))
-        dlg.add_response("cancel", "Keep writing")
-        dlg.add_response("discard", "Throw away")
-        dlg.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_default_response("cancel")
-        dlg.set_close_response("cancel")
-
-        def resp(d, r):
-            if r != "discard":
-                return
-            self._drop_saved_copy()
-            self.dirty = False
-            self.app.window.toast("Message thrown away")
-            self.destroy()
-        dlg.connect("response", resp)
-        dlg.present(self)
-
-    def _drop_saved_copy(self):
-        if self.draft_key:
-            aid, folder, uid = self.draft_key
-            if uid is not None:
-                self.app.service.delete(aid, folder, uid)
-            self.draft_key = None
-
-    def _has_content(self):
-        return bool(self.to_row.get_text().strip() or self.subject_row.get_text().strip()
-                    or self.attachments or self.forward_parts)
-
-    def _autosave(self):
-        if self.dirty and not self.sending and self.account and (self._has_content() or self.saved_at):
-            self.save_draft(quiet=True)
-        return True
-
+    # ------------------------------------------------------------ who sends it
     @property
     def account(self):
-        if not self.accounts:
-            return None
-        i = self.from_row.get_selected()
-        return self.accounts[i] if 0 <= i < len(self.accounts) else self.accounts[0]
+        return self.sender[0] if self.sender else None
 
-    def _touch(self, *_):
-        self.dirty = True
-        self._last_edit = time.monotonic()
+    def _show_sender(self):
+        self.from_line.set_visible(len(self.senders) > 1)
+        if not self.sender:
+            return
+        acc, email = self.sender
+        self.b_from.face.words.set_label(f"{acc.title}  ·  {email}" if acc.title != email else email)
+        self.b_from.face.words.set_visible(True)
+        for c in [c for c in self.from_dot.get_css_classes() if c != "dot"]:
+            self.from_dot.remove_css_class(c)
+        self.from_dot.add_css_class(css_color_class(self.from_dot, acc.color))
 
-    def _retitle(self):
-        t = self.subject_row.get_text().strip() or "New message"
-        self.title.set_title(t)
-        self.set_title(t)
+    def _from_menu(self):
+        return [[Item(a.title if a.title != e else (a.display_name or e), "mailbox", lambda s=(a, e): self._set_sender(s), under=e, on=(a, e) == self.sender)
+                 for a, e in self.senders]]
 
-    def _focus_first(self):
-        if not self.to_row.get_text():
-            self.to_row.grab_focus()
-        else:
-            self.editor.when_loaded(self.editor.focus_start)
-        return False
+    def _set_sender(self, sender):
+        old, self.sender = self.sender, sender
+        self._show_sender()
+        if old and old[0].id != sender[0].id and not self.no_signature:
+            # only when you didn't change it by hand
+            self.editor.set_signature(self._signature(sender[0]), only_if=self._signature(old[0]))
+        self._touched()
 
-    def _signature(self, account):
-        sig = (account.signature or "").strip() if account else ""
-        return f"\n\n-- \n{sig}" if sig else ""
+    # ------------------------------------------------------------ what's in it to begin with
+    @staticmethod
+    def _signature(acc):
+        if acc is None:
+            return ""
+        inner = (getattr(acc, "signature_html", "") or "").strip()
+        inner = sanitize(inner) if inner else text_to_html((acc.signature or "").strip(), links=True)
+        return f'<div class="dfm-sig">-- <br>{inner}</div>' if inner else ""
 
-    def _signature_html(self, account):
-        sig = (account.signature or "").strip() if account else ""
-        return f'<div><br></div><div><br></div><div class="dfm-sig">-- <br>{text_to_html(sig)}</div>' if sig else ""
+    def _fill(self, mode, pm, key, mailto, again):
+        sig = self._signature(self.account)
+        self.no_signature = not self.app.config.get("signature_on") if mode in ("new", "forward") else not self.app.config.get("signature_on_replies")
+        if self.no_signature:
+            sig = ""
+        gap = "<div><br></div>"
+        body = gap + gap + sig if sig else ""
+        if again is not None:
+            body = self._fill_again(again)
+        elif mailto:
+            to, f = mailto_parts(mailto)
+            self.to.set_people(self._pairs(to))
+            for name, x in (("cc", self.cc), ("bcc", self.bcc)):
+                if f.get(name):
+                    x.set_people(self._pairs(f[name]))
+            self.subject.set_text(f.get("subject", ""))
+            self.reply = f.get("in-reply-to") or None
+            if f.get("body"):
+                body = text_to_html(f["body"], links=True) + gap + sig
+        elif pm is not None and mode in ("reply", "reply_all"):
+            self._fill_reply(pm, key, mode == "reply_all")
+            head = f'<div class="dfm-head">On {text_to_html(long_date(pm.date))}, {text_to_html(pm.from_name)} wrote:</div>' if pm.date else \
+                f'<div class="dfm-head">{text_to_html(pm.from_name)} wrote:</div>'
+            body = gap + (gap + sig if sig else "") + gap + head + f'<blockquote type="cite">{self._copy_of(pm, "none")}</blockquote>'
+        elif pm is not None and mode == "forward":
+            self.subject.set_text(pm.subject if re.match(r"(fwd?|fw)\s*:", pm.subject, re.I) else f"Fwd: {pm.subject}")
+            rows = [("From", mime.fmt_addresses(pm.from_)), ("Date", long_date(pm.date)), ("Subject", pm.subject), ("To", mime.fmt_addresses(pm.to)),
+                    ("Cc", mime.fmt_addresses(pm.cc))]
+            head = "<br>".join(f"<b>{k}:</b> {text_to_html(v)}" for k, v in rows if v)
+            body = (gap + (gap + sig if sig else "") + gap + f'<div class="dfm-forward"><div>---------- Forwarded message ----------<br>{head}</div>'
+                    + gap + self._copy_of(pm, "far") + "</div>")
+            self.files = [File(att=a) for a in pm.visible_attachments]
+            if pm.calendar and not any(f.name.lower().endswith(".ics") for f in self.files):
+                self.files.append(File(att=mime.Attachment("invitation.ics", "text/calendar", pm.calendar.encode())))
+        elif pm is not None:                          # "draft", or "again": use an old message as a start
+            body = self._fill_from(pm)
+            if mode == "again":
+                self.reply = self.refs = None
+            if mode == "draft":
+                self.draft_key = key
+                if pm.in_reply_to and key:
+                    self._find_answered(key[0], pm.in_reply_to)
+        self._show_lines()
+        self._files_changed(quiet=True)
+        self._retitle()
+        body = self._keep_design(body)
+        self.editor.set_html(body)
+        self._html = body
+
+    def _keep_design(self, body):
+        """GTK's own text box can't show a designed newsletter. So there, the message you pass on stays whole and sits
+        under your own words."""
+        self.tail = ""
+        mark = '<div class="dfm-forward">'
+        if self.editor.native and mark in body and mime.plain_looking(body[body.index(mark):]) is None:
+            body, _, rest = body.partition(mark)
+            self.tail = mark + rest
+            from .winsupport.htmlview import HtmlView
+            view = HtmlView()
+            view.set_size_request(-1, 170)
+            view.show_html(self.tail, {}, False)
+            view.set_vexpand(True)
+            out = tool("close", "Leave it out", None, self._no_tail, css=("soft-button",), size=14)
+            self.tail_box.append(box(text("The message you're passing on", "strong", expand=True), out, gap=8, margin_start=20, margin_end=14,
+                                     margin_top=8, margin_bottom=6))
+            self.tail_box.append(view)
+            self.tail_box.set_visible(True)
+        return body
+
+    def _no_tail(self):
+        self.tail = ""
+        empty(self.tail_box)
+        self.tail_box.set_visible(False)
+        self._touched()
 
     @staticmethod
-    def _quote_html(pm):
+    def _pairs(words):
+        good, bad = addresses.parse(words)
+        return good + [("", b) for b in bad]
+
+    @staticmethod
+    def _copy_of(pm, pictures):
         if pm.html:
-            inner = sanitize(pm.html, images=False)
+            page = with_looks(unwrap(pm.html))
+            copy = sanitize(mime.cid_to_data(pm, page) if pictures != "none" else page, pictures)
+            return mime.plain_looking(copy) or copy           # (a normal letter follows the light or dark look)
+        return text_to_html(pm.plain_text().strip("\n"), links=True)
+
+    def _fill_reply(self, pm, key, everybody):
+        me = self.app.config.my_addresses()
+        to = list(pm.reply_to or pm.from_)
+        cc = []
+        if all(a.lower() in me for _n, a in to) and pm.to:            # answering your own message: on to the same people
+            to = [p for p in pm.to if p[1].lower() not in me] or to
+            if everybody:
+                cc = [p for p in pm.cc if p[1].lower() not in me]
+        elif everybody:
+            have = {a.lower() for _n, a in to} | me
+            for p in pm.to + pm.cc:
+                if p[1].lower() not in have:
+                    have.add(p[1].lower())
+                    cc.append(p)
+        self.to.set_people(to)
+        self.cc.set_people(cc)
+        self.subject.set_text(pm.subject if re.match(r"re\s*:", pm.subject, re.I) else f"Re: {pm.subject}" if pm.subject != "(no subject)" else "Re:")
+        self.reply, self.refs = pm.message_id or None, " ".join(x for x in (pm.references, pm.in_reply_to if not pm.references else "") if x) or None
+        self.answered = tuple(key) if key else None
+        # from the address it was sent to
+        here = {a.lower() for _n, a in pm.to + pm.cc}
+        mine = [s for s in self.senders if key and s[0].id == key[0]]
+        self.sender = next((s for s in mine if s[1].lower() in here), mine[0] if mine else self.sender)
+        self._show_sender()
+
+    def _fill_from(self, pm, bcc=None):
+        self.to.set_people(pm.to if pm.to != [("", "undisclosed-recipients:;")] else [])
+        self.cc.set_people(pm.cc)
+        self.bcc.set_people(pm.bcc if bcc is None else bcc)
+        self.subject.set_text(pm.subject if pm.subject != "(no subject)" else "")
+        h = pm.header
+        self.important = h("Importance").lower() == "high" or h("X-Priority")[:1] in ("1", "2")
+        self.flag.set_visible(self.important)
+        self.receipt = bool(h("Disposition-Notification-To"))
+        self.reply, self.refs = pm.in_reply_to or None, pm.references or None
+        self.files = [File(att=a) for a in pm.visible_attachments]
+        self.no_signature = True
+        if pm.from_addr:
+            self.sender = next((s for s in self.senders if s[1].lower() == pm.from_addr.lower()), self.sender)
+            self._show_sender()
+        return self._copy_of(pm, "far")
+
+    def _fill_again(self, again):
+        """Back from the Outbox, or found again after a crash."""
+        d = again.get("draft")
+        raw, meta, aid = (d["raw"], d["meta"], d["account"]) if d else (again["raw"], again["meta"], again["account"])
+        pm = mime.ParsedMessage(bytes(raw))
+        self.sender = next((s for s in self.senders if s[0].id == aid), self.sender)
+        bcc = None
+        if not d:
+            shown = {a.lower() for _n, a in pm.to + pm.cc}
+            names = {p[1].lower(): p[0] for p in meta.get("people") or []}
+            bcc = [(names.get(a.lower(), ""), a) for a in again["rcpts"] if a.lower() not in shown]
+        body = self._fill_from(pm, bcc)
+        self.no_signature = False
+        if d:
+            self.draft_id = d["id"]
+        for f in meta.get("files") or []:
+            if os.path.isfile(f):
+                self.files.append(File(path=f))
+            else:
+                GLib.timeout_add(900, lambda n=os.path.basename(f): (self.toast(f"{n} isn't where it was, so it's no longer attached", timeout=12), False)[1])
+        if meta.get("draft"):
+            self.draft_key = tuple(meta["draft"]) if len(meta["draft"]) == 3 else (aid, *meta["draft"])
+        if meta.get("answered"):
+            self.answered = tuple(meta["answered"]) if len(meta["answered"]) == 3 else (aid, *meta["answered"])
+        self.plain = bool(meta.get("plain"))
+        self.plain_slide.set_reveal_child(self.plain)
+        self.dirty = True
+        return body
+
+    def _find_answered(self, aid, msgid):
+        rows = self.app.store.find_msgid(aid, msgid)
+        if rows:
+            self.answered = (rows[0]["account"], rows[0]["folder"], rows[0]["uid"])
+
+    def _ready(self):
+        self.dirty = self.only_copy or (self.dirty and self.mode == "new" and bool(self._timer))
+        if self.to.is_empty() and self.mode not in ("draft",):
+            self.to.entry.grab_focus()
+        elif not self.subject.get_text() and self.mode == "new":
+            self.subject.grab_focus()
         else:
-            inner = text_to_html(pm.plain_text().strip())
-        return f'<blockquote type="cite">{inner}</blockquote>'
+            self.editor.focus_start()
 
-    def _prefill(self, account, mailto):
-        pm = self.original
-        me = {a.email.lower() for a in self.accounts}
-        body = ""
-        body_html = ""
-        if mailto:
-            from urllib.parse import urlparse, parse_qs, unquote
-            u = urlparse(mailto)
-            self.to_row.set_text(unquote(u.path))
-            q = parse_qs(u.query)
-            if "subject" in q:
-                self.subject_row.set_text(q["subject"][0])
-            if "cc" in q:
-                self.cc_row.set_text(q["cc"][0])
-                self.cc_row.set_visible(True)
-            if "body" in q:
-                body = q["body"][0]
-        if pm and self.mode in ("reply", "reply_all"):
-            reply_to = pm.reply_to or pm.from_
-            to = [p for p in reply_to]
-            cc = []
-            if self.mode == "reply_all":
-                for p in pm.to + pm.cc:
-                    if p[1].lower() not in me and p[1].lower() not in {x[1].lower() for x in to}:
-                        cc.append(p)
-                # replying to your own sent mail: keep the original recipients
-                if all(p[1].lower() in me for p in to):
-                    to = [p for p in pm.to if p[1].lower() not in me] or to
-            self.to_row.set_text(mime.fmt_addresses(to))
-            if cc:
-                self.cc_row.set_text(mime.fmt_addresses(cc))
-                self.cc_row.set_visible(True)
-            subj = pm.subject if pm.subject.lower().startswith("re:") else f"Re: {pm.subject}"
-            self.subject_row.set_text(subj)
-            body_html = (f"<div><br></div>{self._signature_html(account)}<div><br></div>"
-                         f"<div>On {esc(long_date(pm.date))}, {esc(pm.from_name)} wrote:</div>"
-                         f"{self._quote_html(pm)}")
-            self.mode_title = "Reply"
-            # reply from the mailbox the mail came to
-            for i, a in enumerate(self.accounts):
-                if self.orig_key and a.id == self.orig_key[0]:
-                    self.from_row.set_selected(i)
-        elif pm and self.mode == "forward":
-            subj = pm.subject if pm.subject.lower().startswith(("fwd:", "fw:")) else f"Fwd: {pm.subject}"
-            self.subject_row.set_text(subj)
-            head = text_to_html(f"---------- Forwarded message ----------\n"
-                                f"From: {mime.fmt_addresses(pm.from_)}\nDate: {long_date(pm.date)}\n"
-                                f"Subject: {pm.subject}\nTo: {mime.fmt_addresses(pm.to)}")
-            inner = sanitize(pm.html, images=False) if pm.html else text_to_html(pm.plain_text().strip())
-            body_html = (f"<div><br></div>{self._signature_html(account)}<div><br></div>"
-                         f"<div>{head}</div><div><br></div><div>{inner}</div>")
-            self.forward_parts = [a for a in pm.attachments if not a.inline]
-            for a in self.forward_parts:
-                self._add_chip(a.filename, mime.human_size(a.size), forward=a)
-        elif pm and self.mode == "draft":
-            self.to_row.set_text(mime.fmt_addresses(pm.to))
-            if pm.cc:
-                self.cc_row.set_text(mime.fmt_addresses(pm.cc))
-                self.cc_row.set_visible(True)
-            self.subject_row.set_text(pm.subject if pm.subject != "(no subject)" else "")
-            body_html = sanitize(mime.cid_to_data(pm, pm.html)) if pm.html else text_to_html(pm.plain_text())
-            self.important_btn.set_active(str(pm.msg.get("Importance", "")).lower() == "high"
-                                          or str(pm.msg.get("X-Priority", "")).strip().startswith(("1", "2")))
-            self.receipt_btn.set_active(bool(pm.msg.get("Disposition-Notification-To")))
-            self.forward_parts = [a for a in pm.attachments if not a.inline]
-            for a in self.forward_parts:
-                self._add_chip(a.filename, mime.human_size(a.size), forward=a)
-        elif not body:
-            body_html = self._signature_html(account)
-        if body and not body_html:
-            body_html = text_to_html(body) + self._signature_html(account)
-        self.editor.set_html(body_html)
-        self._retitle()
+    # ------------------------------------------------------------ the lines
+    def _show_line(self, x, focus=True):
+        x.set_visible(True)
+        self._show_lines()
+        if focus:
+            x.entry.grab_focus()
 
-    # attachments
-    def _pick_files(self, *_):
-        dlg = Gtk.FileDialog(title="Attach files")
+    def _hide_line(self, x):
+        x.set_people([])
+        x.entry.set_text("")
+        x.set_visible(False)
+        self._show_lines()
+        self._touched()
+
+    def _show_lines(self):
+        for x, b in ((self.cc, self.b_cc), (self.bcc, self.b_bcc)):
+            if not x.is_empty():
+                x.set_visible(True)
+            b.set_visible(not x.get_visible())
+
+    def _added(self, row, tile_):
+        """Somebody was added by hand."""
+        self._typed.append((row, tile_))
+        self._look_for_slips()
+
+    def _look_for_slips(self, *_):
+        """Does an address you typed look like a slip? One question at a time, and only while it's still there."""
+        self._typed = [(row, t) for row, t in self._typed if t in row.tiles()]
+        known = None
+        for row, tile_ in self._typed:
+            better = addresses.slip(tile_.addr) if tile_.addr.lower() not in self._fine else ""
+            if better:
+                known = self.app.store.sent_people() if known is None else known
+                if tile_.addr.lower() not in known:
+                    break
+        else:
+            self._asking = None
+            self.slip_slide.set_reveal_child(False)
+            return
+        if self._asking is tile_:
+            return
+        self._asking = tile_
+        empty(self.slip.side)
+
+        def fix():
+            row.take_out(tile_)
+            row.add(tile_.name, better)
+            self._look_for_slips()
+
+        def fine():
+            self._fine.add(tile_.addr.lower())
+            self._look_for_slips()
+        self.slip.say("", f"You typed {tile_.addr}. Did you mean {better}?")
+        self.slip.side.append(tool("check", "Yes, change it", None, fix, css=("solid",)))
+        self.slip.side.append(tool(None, "No, it's right", None, fine, css=("flat",)))
+        self.slip_slide.set_reveal_child(True)
+
+    def _retitle(self):
+        words = self.subject.get_text().strip()
+        kind = {"reply": "Reply", "reply_all": "Reply", "forward": "Forward", "draft": "Draft"}.get(self.mode, "New message")
+        self.title.set_title(words or kind)
+        self.set_title(words or kind)
+
+    def look_changed(self):
+        self.editor.restyle()
+
+    def toast(self, words, button=None, run=None, timeout=5):
+        return toast(self, words, button, run, timeout)
+
+    # ------------------------------------------------------------ menus
+    def _signature_menu(self):
+        acc = self.account
+        has = bool(self._signature(acc))
+
+        def put():
+            self.no_signature = False
+            self.editor.set_signature(self._signature(acc))
+
+        def out():
+            self.no_signature = True
+            self.editor.remove_signature()
+        return [[Item("Put my signature in", "plus", put, enabled=has, under="" if has else "You haven't written one yet"),
+                 Item("Take it out of this message", "minus", out)],
+                [Item("Change my signature…", "pencil", lambda: self.app.window.get().edit_account(acc.id, on_done=self._account_changed, page="signature", parent=self))
+                 if acc else None]]
+
+    def _account_changed(self, *_):
+        """You changed your name or signature just now: use it straight away."""
+        fresh = self.app.config.account(self.sender[0].id) if self.sender else None
+        self.senders = [(a, e) for a in self.app.config.accounts if a.enabled for e in [a.email] + list(getattr(a, "aliases", None) or [])]
+        if fresh is not None:
+            self.sender = next((s for s in self.senders if s[0].id == fresh.id and s[1] == self.sender[1]), (fresh, fresh.email))
+            if not self.no_signature:
+                self.editor.set_signature(self._signature(fresh))
+        self._show_sender()
+
+    def _replies_menu(self):
+        saved = self.app.config.get("saved_replies") or []
+
+        def put(r):
+            self.editor.insert_html(sanitize(r.get("html") or text_to_html(r.get("text", ""))))
+            if not self.subject.get_text() and r.get("subject"):
+                self.subject.set_text(r["subject"])
+        rows = [Item(r["name"], "bubble-text", lambda r=r: put(r), under=" ".join((r.get("text") or "").split())[:70]) for r in saved]
+        return [rows or ["Words you send often, ready to use again"],
+                [Item("Save what I wrote here…", "plus", self._save_reply),
+                 Item("Change my saved replies…", "pencil", lambda: self.app.window.get().settings("writing"), enabled=bool(saved))]]
+
+    def _save_reply(self):
+        def named(html):
+            words = own_words(html)
+            if not words:
+                self.toast("Write something first, then save it")
+                return
+            entry = Gtk.Entry(text=" ".join(words.split()[:5]), activates_default=True)
+
+            def save(_a):
+                name = entry.get_text().strip() or "Reply"
+                keep = [r for r in self.app.config.get("saved_replies") or [] if r["name"] != name]
+                self.app.config.set("saved_replies", keep + [{"name": name, "html": html, "text": words, "subject": self.subject.get_text().strip()}])
+                self.toast(f"Saved as “{name}”")
+            ask(self, "Save these words", "Give them a name, so you find them again.", [("no", "Cancel", ""), ("go", "Save", "go")], save, start="go", extra=entry)
+
+        def got(picked):
+            if picked.strip():
+                named(picked)
+            else:                                     # nothing picked: all you wrote, without signature and older messages
+                self.editor.get_html(lambda h: named(text_to_html(own_words(h), links=True)))
+        self.editor.get_picked(got)
+
+    def _more_menu(self):
+        spell = self.editor.spell_supported and self.editor.spellcheck
+        eml = self.original is not None and self.mode in ("reply", "reply_all", "forward")
+        acc = self.account
+        return [[Item("Important", "flag", lambda: self._set("important", not self.important), on=self.important, under="It stands out for the people who get it"),
+                 Item("Ask if they've read it", "check-double", lambda: self._set("receipt", not self.receipt), on=self.receipt,
+                      under="Their mail program may ask them first"),
+                 Item("Only plain words", "text-clear", lambda: self._set("plain", not self.plain), on=self.plain, under="No bold, colours or pictures")],
+                [Item("Check my spelling", "spellcheck", self._spelling, on=spell) if self.editor.spell_supported else None,
+                 Item("Add the original as a file", "mail", self._attach_original) if eml else None],
+                [Item("Mailbox settings", "settings", lambda: self.app.window.get().edit_account(acc.id, on_done=self._account_changed, parent=self)) if acc else None]]
+
+    def _set(self, what, on):
+        setattr(self, what, on)
+        self.flag.set_visible(self.important)
+        self.plain_slide.set_reveal_child(self.plain)
+        if what == "receipt":
+            self.toast("They'll be asked to let you know" if on else "They won't be asked")
+        self._touched()
+
+    def _spelling(self):
+        on = not self.editor.spellcheck
+        self.editor.set_spellcheck(on)
+        self.app.config.set("compose_spellcheck", on)
+
+    def _attach_original(self):
+        name = mime.safe_name((self.original.subject or "Message")[:80]) + ".eml"
+        self._add([File(att=mime.Attachment(name, "message/rfc822", self.original.raw))])
+
+    # ------------------------------------------------------------ files
+    def pick_files(self):
+        dlg = Gtk.FileDialog(title="Which files must go along?", accept_label="Attach")
+        last = self.app.config.get("attach_folder")
+        if isinstance(last, str) and os.path.isdir(last):
+            dlg.set_initial_folder(Gio.File.new_for_path(last))
 
         def done(d, res):
             try:
                 files = d.open_multiple_finish(res)
             except GLib.Error:
                 return
-            self._add_paths([files.get_item(i).get_path() for i in range(files.get_n_items())])
+            paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
+            if paths and paths[0]:
+                self.app.config.set("attach_folder", os.path.dirname(paths[0]))
+            self.add_paths(paths)
         dlg.open_multiple(self, None, done)
 
-    def _add_paths(self, paths):
-        added = 0
-        for path in paths:
-            if path and os.path.isfile(path) and path not in self.attachments:
-                self.attachments.append(path)
-                self._add_chip(os.path.basename(path), mime.human_size(os.path.getsize(path)), path=path)
-                added += 1
-        if added:
-            self.dirty = True
-            self.toast(f"Attached {added} file{'s' if added != 1 else ''}")
+    def _dropped(self, _t, value, _x, _y):
+        self.drop_here.set_visible(False)
+        paths = [f.get_path() for f in value.get_files() if f.get_path()]
+        self.add_paths(paths)
+        return bool(paths)
 
-    SIZE_WARN = 20 * 1024 * 1024
+    def add_paths(self, paths):
+        have = {f.path for f in self.files if f.path}
+        new, folders = [], 0
+        for p in paths:
+            if p and os.path.isdir(p):
+                folders += 1
+            elif p and os.path.isfile(p) and p not in have:
+                new.append(File(path=p))
+        if folders:
+            self.toast("A whole folder can't be sent. Open it and pick the files in it.", timeout=8)
+        if new:
+            self._add(new)
 
-    def _add_chip(self, name, size, path=None, forward=None):
-        chip = Gtk.Box(spacing=8)
-        chip.add_css_class("card")
-        chip.add_css_class("attachment-chip")
-        chip.append(Gtk.Image(icon_name="mail-attachment-symbolic"))
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        name_l = label(name, ellipsize=True)
-        name_l.set_max_width_chars(28)
-        text.append(name_l)
-        text.append(label(size, css=("dim-label", "caption")))
-        chip.append(text)
-        rm = Gtk.Button(valign=Gtk.Align.CENTER, tooltip_text=f"Take {name} off this message")
-        rm.set_child(Adw.ButtonContent(icon_name="list-remove-symbolic", label="Remove"))
-        rm.add_css_class("pill")
-        rm.add_css_class("small-pill")
-        chip.append(rm)
+    def _add(self, new):
+        self.files += new
+        self._files_changed()
 
-        def remove(*_):
-            if path in self.attachments:
-                self.attachments.remove(path)
-            if forward in self.forward_parts:
-                self.forward_parts.remove(forward)
-            self.attach_flow.remove(chip.get_parent())
-            self.dirty = True
-            self._update_attach_summary()
-        rm.connect("clicked", remove)
-        self.attach_flow.append(chip)
-        self._update_attach_summary()
+    def _remove(self, f):
+        if f in self.files:
+            self.files.remove(f)
+        self._files_changed()
 
-    def _attach_bytes(self):
-        total = 0
-        for p in self.attachments:
-            try:
-                total += os.path.getsize(p)
-            except OSError:
-                pass
-        return total + sum(len(a.data or b"") for a in self.forward_parts)
-
-    def _update_attach_summary(self):
-        n = len(self.attachments) + len(self.forward_parts)
-        self.attach_box.set_visible(n > 0)
-        if not n:
-            return
-        total = self._attach_bytes()
-        self.attach_title.set_text(f"Attached: {n} file{'s' if n != 1 else ''}, {mime.human_size(total)} in all")
-        big = total > self.SIZE_WARN
-        self.size_warn.set_visible(big)
+    def _files_changed(self, quiet=False):
+        self.files_box.clear()
+        for f in self.files:
+            about = text(mime.human_size(f.size), ("small", "dim"))
+            name = text(f.name, "strong", cut=True)
+            name.set_max_width_chars(24)
+            x = picture_button("close", f"Take {f.name} off", lambda f=f: self._remove(f), size=14)
+            x.set_valign(Gtk.Align.CENTER)
+            card = box(self._face(f), box(name, about, vertical=True, valign=Gtk.Align.CENTER), x, gap=9, css=("file-card", "going"))
+            card.set_tooltip_text(f.path or f.name)
+            self.files_box.append(card)
+        self.files_slide.set_reveal_child(bool(self.files))
+        total = sum(f.size for f in self.files)
+        photos = [f for f in self.files if f.is_photo and f.size > 700_000]
+        big = total > BIG or (len(photos) > 1 and sum(f.size for f in photos) > 8_000_000)
         if big:
-            self.size_warn.set_text("That's big. Many mail servers turn away mail over 20 to 25 MB, so it may "
-                                    "not arrive. Sending a download link instead is safer for big files.")
-
-    # sending
-    def _build(self, body_html):
-        acc = self.account
-        to, bad1 = parse_recipients(self.to_row.get_text())
-        cc, bad2 = parse_recipients(self.cc_row.get_text())
-        bcc, bad3 = parse_recipients(self.bcc_row.get_text())
-        bad = bad1 + bad2 + bad3
-        if self.editor.rich:
-            text = html_to_plain(body_html)
-            html_part = body_html
-        else:
-            text = self.editor.get_plain_now()
-            html_part = None
-        in_reply_to = refs = None
-        if self.original and self.mode in ("reply", "reply_all"):
-            in_reply_to = self.original.message_id or None
-            refs = self.original.references or None
-        msg, rcpts = mime.build_message(acc, to, cc, bcc, self.subject_row.get_text().strip(), text,
-                                        self.attachments, in_reply_to, refs, self.forward_parts,
-                                        body_html=html_part, important=self.important_btn.get_active(),
-                                        read_receipt=self.receipt_btn.get_active())
-        return msg, rcpts, to, bad, text
-
-    def send(self):
-        if self.sending:
-            return
-        acc = self.account
-        if not acc:
-            self.toast("Add a mailbox first.")
-            return
-        self.editor.get_html(lambda h: self._send_with(acc, h))
-
-    def _send_with(self, acc, body_html):
-        msg, rcpts, to, bad, text = self._build(body_html)
-        if bad:
-            self.toast(f"This address doesn't look right: {bad[0]}")
-            self.to_row.grab_focus()
-            return
-        if not rcpts:
-            self.toast("Who is this for? Type an address in To.")
-            self.to_row.grab_focus()
-            return
-        if not self.subject_row.get_text().strip():
-            dlg = Adw.AlertDialog(heading="Send without a subject?",
-                                  body="People find mail more easily with a subject line.")
-            dlg.add_response("cancel", "Add a subject")
-            dlg.add_response("send", "Send anyway")
-            dlg.set_response_appearance("send", Adw.ResponseAppearance.SUGGESTED)
-
-            def resp(d, r):
-                if r == "send":
-                    self._really_send(acc, msg, rcpts)
-                else:
-                    self.subject_row.grab_focus()
-            dlg.connect("response", resp)
-            dlg.present(self)
-            return
-        own = re.split(r"\nOn .{0,120} wrote:\n|\n---------- Forwarded message", text)[0]
-        if re.search(r"\b(attach(ed|ment)|aangeheg)", own, re.I) and \
-                not (self.attachments or self.forward_parts):
-            dlg = Adw.AlertDialog(heading="Forgot the attachment?",
-                                  body="Your message mentions an attachment, but nothing is attached.")
-            dlg.add_response("attach", "Attach a file")
-            dlg.add_response("send", "Send anyway")
-            dlg.set_response_appearance("attach", Adw.ResponseAppearance.SUGGESTED)
-
-            def resp2(d, r):
-                if r == "send":
-                    self._really_send(acc, msg, rcpts)
-                else:
-                    self._pick_files()
-            dlg.connect("response", resp2)
-            dlg.present(self)
-            return
-        self._really_send(acc, msg, rcpts)
-
-    def _really_send(self, acc, msg, rcpts):
-        self.sending = True
-        self.send_btn.set_sensitive(False)
-        self.spinner.start()
-        replied = (self.orig_key[1], self.orig_key[2]) if self.orig_key and self.mode in ("reply", "reply_all") \
-            and self.orig_key[0] == acc.id else None
-        draft = (self.draft_key[1], self.draft_key[2]) if self.draft_key and self.draft_key[0] == acc.id \
-            and self.draft_key[2] is not None else None
-
-        def done(notes, err):
-            self.sending = False
-            self.spinner.stop()
-            self.send_btn.set_sensitive(True)
-            if err:
-                self._send_failed(err)
-                return
-            self.dirty = False
-            partly = any(n.startswith("but not to") for n in notes)
-            self.app.window.toast("Sent ✓" + (" — " + " ".join(notes) if notes else ""),
-                                  timeout=0 if partly else 6 if notes else 4)
-            self.destroy()
-        self.app.service.send(acc, msg, rcpts, done, replied=replied, draft_to_remove=draft)
-
-    def _send_failed(self, err):
-        """A clear box, not a toast that vanishes: what went wrong, the server's own words, and
-        the one button that fixes it. The message stays here, ready to send again."""
-        text = str(err)
-        main, _, said = text.partition("\n\nThe server said: ")
-        body = main + "\n\nYour message is still here, so nothing is lost."
-        if said:
-            body += f"\n\nThe server said: {said}"
-        dlg = Adw.AlertDialog(heading="Couldn't send this message", body=body)
-        dlg.add_response("close", "OK")
-        if getattr(err, "kind", "") in ("smtp_settings", "auth", "network", "cert"):
-            dlg.add_response("settings", "Open mailbox settings")
-            dlg.set_response_appearance("settings", Adw.ResponseAppearance.SUGGESTED)
-            dlg.set_default_response("settings")
-        dlg.connect("response", lambda d, r: self._open_settings() if r == "settings" else None)
-        self.last_send_error = text
-        dlg.present(self)
-
-    def save_draft(self, then_close=False, quiet=False):
-        acc = self.account
-        if not acc:
-            if not quiet:
-                self.toast("Add a mailbox first.")
-            return
-        if getattr(self, "_saving", False):
-            return
-        self._saving = True
+            self.b_smaller.set_visible(bool(photos))
+            self.big.say(f"{mime.human_size(total)} is a lot for one message",
+                         "Many mail servers turn away more than 20 MB." + ("" if photos else " Send it in two messages, or share a link instead."))
+        self.big_slide.set_reveal_child(big)
+        restyle(self.b_files, words=f"{len(self.files)} files" if len(self.files) > 1 else "1 file" if self.files else "Attach files")
         if not quiet:
-            self.title.set_subtitle("Saving in Drafts…")
-        self.editor.get_html(lambda h: self._save_draft_with(acc, h, then_close, quiet))
+            self._touched()
 
-    def _save_draft_with(self, acc, body_html, then_close, quiet=False):
-        msg, _, _, _, _ = self._build(body_html)
-        old = (self.draft_key[1], self.draft_key[2]) if self.draft_key and self.draft_key[0] == acc.id \
-            and self.draft_key[2] is not None else None
-        was_dirty_at = time.monotonic()
-        self._last_edit = getattr(self, "_last_edit", 0)
+    @staticmethod
+    def _face(f):
+        """A small copy of a photo, or the picture for its kind of file."""
+        if f.is_photo and f.size < 30_000_000:
+            try:
+                if f.path:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(f.path, 108, 108, True)
+                else:
+                    loader = GdkPixbuf.PixbufLoader()
+                    loader.connect("size-prepared", lambda ld, w, h: ld.set_size(max(1, round(w * 108 / max(w, h))), max(1, round(h * 108 / max(w, h)))))
+                    loader.write(f.read())
+                    loader.close()
+                    pb = loader.get_pixbuf()
+                pb = pb.apply_embedded_orientation() or pb
+                side = min(pb.get_width(), pb.get_height())
+                square = pb.new_subpixbuf((pb.get_width() - side) // 2, (pb.get_height() - side) // 2, side, side)
+                holder = box(Gtk.Image(paintable=Gdk.Texture.new_for_pixbuf(square), pixel_size=36), css="photo-tile", valign=Gtk.Align.CENTER)
+                holder.set_overflow(Gtk.Overflow.HIDDEN)
+                return holder
+            except (GLib.Error, OSError, AttributeError):
+                pass
+        return tile(f.name)
 
-        def done(res, err):
-            self._saving = False
-            if err:
-                self.title.set_subtitle("")
-                if not quiet:
-                    self.toast(f"Couldn't save the draft: {err}", timeout=0)
+    def make_smaller(self):
+        """Phone photos are far bigger than any screen. Make copies that aren't."""
+        busy(self.b_smaller, True)
+        photos = [f for f in self.files if f.is_photo and f.size > 700_000]
+
+        def work():
+            out = []
+            for f in photos:
+                try:
+                    data, kind, _w, _h = light_picture(f.read(), 2048, "84")
+                except (OSError, ValueError):
+                    continue
+                if len(data) < f.size:
+                    ext = {"image/jpeg": ".jpg", "image/png": ".png"}.get(kind, "")
+                    out.append((f, File(att=mime.Attachment(os.path.splitext(f.name)[0] + ext, kind, data))))
+            return out
+
+        def done(out, err):
+            busy(self.b_smaller, False)
+            if err or not out:
+                self.toast("They couldn't be made any smaller")
                 return
-            # remember which copy is ours, so the next save replaces it instead of making another
-            if isinstance(res, dict):
-                self.draft_key = (acc.id, res.get("folder"), res.get("uid"))
-            else:
-                self.draft_key = None
-            if self._last_edit <= was_dirty_at:
-                self.dirty = False
-            self.saved_at = time.time()
-            self.title.set_subtitle("Saved in Drafts at " + time.strftime("%H:%M"))
-            if then_close:
-                self.app.window.toast("Saved in Drafts")
-                self.destroy()
-            elif not quiet:
-                self.toast("Saved in Drafts")
-        self.app.service.save_draft(acc, msg, done, replace=old)
+            was = sum(f.size for f in self.files)
+            swap = dict((id(a), b) for a, b in out)
+            self.files = [swap.get(id(f), f) for f in self.files]
+            self._files_changed()
+            self.toast(f"From {mime.human_size(was)} to {mime.human_size(sum(f.size for f in self.files))}. Your own photos stay as they are.", timeout=7)
+        self.app.service.helper.submit(work, done)
 
-    def toast(self, text, timeout=4):
-        t = Adw.Toast(title=esc(text), timeout=timeout)
-        self.toasts.add_toast(t)
+    # ------------------------------------------------------------ keeping it safe while you type
+    def _touched(self, *_):
+        if self.done:
+            return
+        self.dirty = True
+        if not self._timer:
+            size = sum(f.size for f in self.files if f.att)
+            self._timer = GLib.timeout_add(2500 if size < 2_000_000 else 20_000, self._autosave)
+
+    def _autosave(self):
+        self._timer = 0
+        if not self.sending and not self.done and self.account:
+            self.editor.get_html(self._autosave_with)
+        return False
+
+    def _autosave_with(self, html):
+        self._html = html
+        if self.sending or self.done or not self.worth_keeping(html):
+            return
+        job, aid, meta = self._collect(html), self.account.id, self._meta()
+        meta["files"] = [f.path for f in self.files if f.path]
+        svc, draft_id = self.app.service, self.draft_id
+
+        def work():
+            svc.store.save_local_draft(draft_id, aid, build(job, draft=True, paths=False)[0].as_bytes(), meta)
+
+        def done(_r, err):
+            if self.done:
+                svc.forget_draft(draft_id)            # it was sent or thrown away in the meantime
+            elif not err:
+                self.title.set_subtitle(f"Kept safe at {time.strftime('%H:%M')}")
+        svc.helper.submit(work, done, key=f"draft:{draft_id}")
+
+    def _save_key(self):
+        self._autosave()
+        self.toast("Kept. That happens by itself while you type.")
+
+    def _meta(self):
+        return {"draft": list(self.draft_key) if self.draft_key else None, "answered": list(self.answered) if self.answered else None, "plain": self.plain}
+
+    def _collect(self, html):
+        acc, email = self.sender
+        me = dataclasses.replace(acc, email=email) if email != acc.email else acc
+        cfg = self.app.config
+        return {"account": me, "to": self.to.people(), "cc": self.cc.people(), "bcc": self.bcc.people(),
+                "typed": [(k, w) for k, x in (("to", self.to), ("cc", self.cc), ("bcc", self.bcc))
+                          for w in [t.addr for t in x.wrong()] + [x.entry.get_text().strip()] if w],
+                "subject": self.subject.get_text().strip(), "html": html + ("<div><br></div>" + self.tail if self.tail else ""), "plain": self.plain, "files": list(self.files), "reply": self.reply,
+                "refs": self.refs, "important": self.important, "receipt": self.receipt, "look": (cfg.get("write_font") or "", cfg.get("write_size") or 15)}
+
+    def worth_keeping(self, html=None):
+        if not self.dirty:
+            return False
+        html = self._html if html is None else html
+        if self.mode in ("draft", "again") or self.files or (self.mode == "new" and self.subject.get_text().strip()):
+            return True
+        return bool(own_words(html)) or "<img" in html.split('<div class="dfm-')[0] or \
+            (self.mode in ("new", "forward") and not all(x.is_empty() for x in (self.to, self.cc, self.bcc)))
+
+    def _finish(self):
+        """This window is done with its message."""
+        self.done = True
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        if self in self.app.writing:
+            self.app.writing.remove(self)
+        w, h = self.get_default_size()
+        if w > 0 and h > 0 and not self.is_maximized() and [w, h] != self.app.config.get("compose_size"):
+            self.app.config.set("compose_size", [w, h])
 
     def _on_close(self, *_):
-        if not self.dirty or self.sending:
+        if self.done:
             return False
-        dlg = Adw.AlertDialog(heading="Keep this message?",
-                              body="You can save it in Drafts and finish it later.")
-        dlg.add_response("cancel", "Keep writing")
-        dlg.add_response("discard", "Throw away")
-        dlg.add_response("save", "Save draft")
-        dlg.set_response_appearance("discard", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
-        dlg.set_default_response("save")
-
-        def resp(d, r):
-            if r == "discard":
-                if not self.started_from_draft:
-                    self._drop_saved_copy()   # a copy the automatic save made goes too
-                self.dirty = False
-                self.destroy()
-            elif r == "save":
-                self.save_draft(then_close=True)
-        dlg.connect("response", resp)
-        dlg.present(self)
+        if self.sending:
+            return True
+        self.editor.get_html(self._close_with)
         return True
+
+    def _close_with(self, html):
+        if not self.worth_keeping(html) or not self.account:
+            self._finish()
+            self.app.service.forget_draft(self.draft_id)
+            self.destroy()
+            return
+        job, aid, meta, svc = self._collect(html), self.account.id, self._meta(), self.app.service
+        self._finish()
+        self.set_visible(False)
+
+        def done(made, err):
+            if err:
+                self._unclose(err)
+                return
+            raw = made[0].as_bytes()
+            svc.keep_draft(self.draft_id, aid, raw, replace=self._replaces(aid))
+            win = self.app.window.window
+            if win and win.get_mapped():
+                again = {"draft": {"id": self.draft_id, "account": aid, "raw": raw, "meta": dict(meta, draft=None)}}
+                win.toast("Kept in Drafts", "Open it again", lambda: self._reopen_kept(again), timeout=6)
+            self.destroy()
+        svc.helper.submit(lambda: build(job, draft=True), done)
+
+    def _replaces(self, aid):
+        """The older version of this draft, which the new one takes the place of."""
+        if not self.draft_key:
+            return None
+        if self.draft_key[0] == aid:
+            return tuple(self.draft_key[1:])
+        self.app.service.delete([self.draft_key])           # it was in another mailbox
+        return None
+
+    def _reopen_kept(self, again):
+        """“Open it again” right after closing: find the copy that's in Drafts now."""
+        d = next((d for d in self.app.store.local_drafts() if d["id"] == self.draft_id), None)
+        row = d["meta"].get("row") if d else None
+        if d and row:                                        # it hasn't gone to the server yet
+            key = (again["draft"]["account"], *row)
+        else:
+            msgid = mime.ParsedMessage(bytes(again["draft"]["raw"])).message_id
+            rows = self.app.store.find_msgid(again["draft"]["account"], msgid)
+            key = (rows[0]["account"], rows[0]["folder"], rows[0]["uid"]) if rows else None
+        pm = mime.ParsedMessage(bytes(again["draft"]["raw"]))
+        ComposeWindow(self.app, mode="draft", original=pm, orig_key=key).present()
+
+    def _unclose(self, err):
+        """It couldn't be kept (a file that's gone, most likely): show it again."""
+        self.done = self.sending = False
+        self.app.writing.append(self)
+        self.set_visible(True)
+        self.present()
+        self._blame(err)
+
+    def _blame(self, err):
+        gone = [f for f in self.files if f.path and not os.path.isfile(f.path)]
+        if gone:
+            names = ", ".join(f.name for f in gone)
+            ask(self, "A file isn't there any more", f"{names} was moved or deleted after you attached it.",
+                [("no", "Back", ""), ("go", "Leave it out", "go")], lambda _a: (self.files.__setitem__(slice(None), [f for f in self.files if f not in gone]),
+                                                                             self._files_changed()))
+        else:
+            print("compose:", err)
+            self.toast("Something went wrong with this message. It's still here.", timeout=10)
+
+    def keep_quietly(self):
+        """The whole app is closing: no questions, and only a moment to fetch the last words."""
+        if self.done:
+            return
+        got = []
+        self.editor.get_html(got.append)
+        end, ctx = time.monotonic() + 1.5, GLib.MainContext.default()
+        while not got and time.monotonic() < end:
+            if not ctx.iteration(False):
+                time.sleep(0.005)
+        html = got[0] if got else self._html
+        if self.account and self.worth_keeping(html):
+            aid = self.account.id
+            try:
+                raw = build(self._collect(html), draft=True)[0].as_bytes()
+            except OSError:                                  # a file that's gone: keep the words at least
+                raw = build(self._collect(html), draft=True, paths=False)[0].as_bytes()
+            self.app.service.keep_draft(self.draft_id, aid, raw, replace=self._replaces(aid))
+        else:
+            self.app.service.forget_draft(self.draft_id)
+        self._finish()
+
+    # ------------------------------------------------------------ throwing it away
+    def throw_away(self):
+        self.editor.get_html(self._throw)
+
+    def _throw(self, html):
+        win = self.app.window.window
+        self.dirty = self.dirty or self.draft_key is not None
+        if not self.worth_keeping(html) or not self.account:
+            self._gone_for_good()
+            return
+        if not (win and win.get_mapped()):
+            ask(self, "Throw this message away?", "What you wrote is lost.", [("no", "Keep writing", ""), ("go", "Throw away", "danger")],
+                lambda _a: self._gone_for_good(), start="no")
+            return
+        job, aid, meta = self._collect(html), self.account.id, self._meta()
+        meta.update(files=[f.path for f in self.files if f.path], draft=None)
+        raw = build(job, draft=True, paths=False)[0].as_bytes()
+        ticket = self._gone_for_good()
+
+        def undo():
+            if ticket:
+                self.app.service.undo(ticket, lambda *_: None)
+            ComposeWindow(self.app, mode="new", again={"draft": {"id": uuid.uuid4().hex, "account": aid, "raw": raw, "meta": meta}}).present()
+        win._undo_toast("Thrown away", undo)
+
+    def _gone_for_good(self):
+        self._finish()
+        self.app.service.forget_draft(self.draft_id)
+        ticket = self.app.service.delete([self.draft_key]) if self.draft_key else None
+        self.destroy()
+        return ticket
+
+    # ------------------------------------------------------------ sending
+    def send_at(self, when):
+        self.send(at=when)
+
+    def send(self, at=None):
+        if self.sending or self.done:
+            return
+        if not self.account:
+            self.app.window.get().add_account()
+            return
+        for x in (self.to, self.cc, self.bcc):
+            x.finish()
+        self.editor.get_html(lambda h: self._check(h, at))
+
+    def _again(self, what, html, at):
+        self._sure.add(what)
+        self._check(html, at)
+
+    def _check(self, html, at):
+        """Catch the things people are sorry about afterwards. One question at a time."""
+        if self.sending or self.done:
+            return
+        self._html = html
+        lines = (self.to, self.cc, self.bcc)
+        wrong = next(((x, x.wrong()[0]) for x in lines if x.wrong()), None)
+        if wrong:
+            self.toast(f"“{wrong[1].addr}” isn't a whole email address", timeout=6)
+            wrong[1].grab_focus()
+            return
+        if not any(x.people() for x in lines):
+            self.toast("Who is it for? Type a name or an address next to To.")
+            self.to.entry.grab_focus()
+            return
+        if self.slip_slide.get_reveal_child() and "slip" not in self._sure:
+            ask(self, "Is the address right?", self.slip.words.get_label(), [("no", "Let me look", ""), ("go", "It's right, send it", "go")],
+                lambda _a: self._again("slip", html, at))
+            return
+        if not self.subject.get_text().strip() and "subject" not in self._sure:
+            entry = Gtk.Entry(placeholder_text="What is it about?", activates_default=True)
+
+            def subject(_a):
+                self.subject.set_text(entry.get_text().strip())
+                self._again("subject", html, at)
+            d = ask(self, "It has no subject", "With a few words here, people know what it's about before they open it.",
+                    [("no", "Back", ""), ("go", "Send", "go")], subject, start="go", extra=entry)
+            d.set_focus(entry)
+            return
+        if not self.files and "files" not in self._sure and MENTIONS.search(own_words(html)):
+            ask(self, "Did you forget the file?", "You wrote about something that's attached, but nothing is.",
+                [("no", "Back", ""), ("send", "Send it like this", ""), ("add", "Attach a file", "go")],
+                lambda a: self.pick_files() if a == "add" else self._again("files", html, at))
+            return
+        crowd = len(self.to.people()) + len(self.cc.people())
+        if crowd >= 12 and self.mode in ("new", "forward") and "crowd" not in self._sure:
+            def hide(a):
+                if a == "hide":
+                    everybody = self.to.people() + self.cc.people()
+                    self.to.set_people([])
+                    self.cc.set_people([])
+                    self.bcc.set_people(self.bcc.people() + everybody)
+                    self._show_line(self.bcc, focus=False)
+                self._again("crowd", html, at)
+            ask(self, f"{crowd} people will see each other's addresses", "You can hide them: then everybody gets it, but nobody sees who else did.",
+                [("no", "Back", ""), ("send", "Send it like this", ""), ("hide", "Hide them", "go")], hide)
+            return
+        total = sum(f.size for f in self.files)
+        if total > 25 * 1024 * 1024 and "big" not in self._sure:
+            photos = any(f.is_photo and f.size > 700_000 for f in self.files)
+            ask(self, f"{mime.human_size(total)} may be too big", "Most mail servers turn away messages of more than 25 MB, so it probably won't arrive.",
+                [("no", "Back", ""), ("send", "Try it anyway", "")] + ([("small", "Make the photos smaller", "go")] if photos else []),
+                lambda a: self.make_smaller() if a == "small" else self._again("big", html, at))
+            return
+        self._go(html, at)
+
+    def _go(self, html, at):
+        self.sending = True
+        busy(self.b_send, True)
+        self.b_send.set_sensitive(False)
+        job, account, svc = self._collect(html), self.account, self.app.service
+
+        def done(made, err):
+            if err:
+                self.sending = False
+                busy(self.b_send, False)
+                self.b_send.set_sensitive(True)
+                self._blame(err)
+                return
+            msg, rcpts = made
+            meta = self._meta()
+            n = svc.queue_send(account, msg, rcpts, at=at, answered=meta["answered"], draft=meta["draft"], draft_id=self.draft_id,
+                               people=job["to"] + job["cc"] + job["bcc"])
+            self._finish()
+            win = self.app.window.window
+            if win and win.get_mapped():
+                Leaving(win, n, at)
+            self.destroy()
+        svc.helper.submit(lambda: build(job), done)
+
+
+class Leaving:
+    """“Sending in 6… Undo” at the bottom of the main window."""
+
+    def __init__(self, win, n, at=None):
+        self.win, self.n = win, n
+        self.store = win.app.store
+        row = self.store.out(n)
+        self.at = row["send_at"] if row else 0
+        self.later = at is not None and self.at - time.time() > 60
+        if self.later:
+            w = when_words(self.at)
+            words = f"It goes out {w if w.startswith(('today', 'tomorrow')) else 'on ' + w}"
+        else:
+            words = self._words()
+        self.toast = toast(win, words, "Undo", self._undo, timeout=8 if self.later else 0, high=True)
+        self.toast.connect("dismissed", lambda *_: self._stop())
+        self.timer = 0 if self.later else GLib.timeout_add(250, self._tick)
+        if not hasattr(win, "_sending"):
+            win._sending = {}
+        win._sending[n] = self
+
+    def _words(self):
+        left = int(self.at - time.time() + 0.99)
+        return f"Sending in {left}…" if left > 0 else "Sending…"
+
+    def _tick(self):
+        row = self.store.out(self.n)
+        if row is None or row["state"] not in ("waiting", "sending") or row["kind"] in ("network", "later"):
+            self.toast.dismiss()
+            return False
+        words = self._words()
+        if self.toast.get_title() != words:
+            self.toast.set_title(words)
+        if words == "Sending…" and self.toast.get_button_label():
+            self.toast.set_button_label(None)
+        return True
+
+    def _undo(self):
+        self.win.listpane.outbox.reopen(self.n)
+
+    def sent(self, n):
+        if n == self.n:
+            self.toast.dismiss()
+
+    def _stop(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        getattr(self.win, "_sending", {}).pop(self.n, None)

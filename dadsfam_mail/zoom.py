@@ -37,13 +37,9 @@ def change(app, direction, win=None):
     if new != cfg.get("text_size"):
         cfg.set("text_size", new)
         app.apply_theme()
-        prefs = getattr(app, "prefs_dialog", None)
-        row = getattr(prefs, "text_row", None) if prefs is not None else None
-        if row is not None:
-            try:
-                row.set_selected(STEPS.index(new))
-            except Exception:
-                pass
+        main = app.window.window
+        if main is not None and main.dialog is not None and win is not main.dialog:
+            main.dialog.refresh("look")
     if win is not None and (hasattr(win, "toast") or hasattr(win, "toasts")):
         if new == cur and direction > 0:
             text = f"Text is as big as it goes ({new}%)"

@@ -9,11 +9,16 @@ Free and open source, with no ads, no tracking and no account of ours to sign up
 ## What it does
 
 - **One inbox for every mailbox**: Gmail, Outlook and Microsoft 365, or any IMAP mailbox (cPanel, Zoho, your own domain).
+- **Big, clearly labelled buttons**: made to be easy for everyone, not just computer people. Settings has a search, so any setting is a word away.
+- **No waiting for the mail server**: moving, deleting and marking happen at once, and new mail shows up as it arrives.
+- **An Outbox you can count on**: stop a message just after you sent it, send it later, or write without internet.
+- **Undo** for deleting, moving, archiving and junk.
+- **Search in all your mail**, also inside messages: `from:thandi`, `has:file`, `newer:7d`.
+- **Conversations, reminders, answers to invitations**, saved replies, and signatures with a logo.
 - **Rules and blocked senders** that sort your mail for you, and follow you to your other computers through your own mailbox.
-- **Spam and scam checks** on new mail, with Undo.
-- **Big, clearly labelled buttons and a simple menu**: made to be easy for everyone, not just computer people. Settings has a search, so any setting is a word away.
-- **Save any email** as a PDF or an .eml file (Ctrl+S).
-- **Light and dark looks**, colours, text size and a layout that remembers itself.
+- **Spam and scam checks** on new mail, and an Unsubscribe button for newsletters.
+- **Save any email** as a PDF or an .eml file (Ctrl+S), or print it.
+- **Light and dark looks**, your own main colour, text size and a layout that remembers itself.
 - **Moving from Evolution?** One button brings your mailboxes, rules and signatures over.
 - **One-click updates** on Fedora, Arch-based Linux and Windows.
 
@@ -54,12 +59,13 @@ Before anything is installed, the app makes sure that:
 
 Your system's own installer (`dnf` or `pacman`) then installs it, behind your system's own password window.
 On Windows the file is DadsFam Mail's own installer: after the same checks (the installer must say inside itself that it is DadsFam Mail at exactly that version), you press **Install and restart** and it updates the app for your Windows account only.
-Nothing about you or your mail is sent. You can switch the daily check off in Settings > General.
+Nothing about you or your mail is sent. You can switch the daily check off in Settings > Updates.
 
 ## Your privacy and safety
 
 - Passwords live in your system's keyring (GNOME Keyring, KDE Wallet or Windows Credential Manager), never in a file.
 - Gmail and Outlook use their official sign-in (OAuth with PKCE). You use your own Google or Microsoft sign-in app, so no shared key is built in.
+- Your mail goes straight between your computer and your mail provider. When you add a mailbox, only the part after the @ is looked up, in Mozilla's public list of mail servers.
 - Emails are shown with scripts off and pictures from the internet blocked until you allow them, so senders can't track when you read their mail.
 - Links that pretend to go somewhere else are flagged, and risky attachments get a warning before they open.
 - Settings and the local mail copy are readable only by you.
@@ -68,12 +74,31 @@ Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## Build it yourself
 
-Needs Python 3.10+, GTK 4, libadwaita, WebKitGTK 6 and libsecret.
+Needs Python 3.13+, GTK 4.16+, libadwaita 1.6+, WebKitGTK 6 and libsecret. (On Windows there's no WebKitGTK: the app draws mail itself.)
 
 - **Run from source (Fedora):** `./install.sh` installs for your user only; `./uninstall.sh` removes it.
+- **All packages at once:** `packaging/build-all.sh <output folder> <unpacked Windows installer of the last release>`. It says at the top what it needs.
 - **Fedora RPM:** `packaging/dadsfam-mail.spec`
-- **Arch package:** `python3 packaging/arch/build_pkg.py <source folder> <output folder>`
-- **Windows:** the scripts in `windows/` build a self-contained installer with NSIS.
+- **Arch package:** `python3 packaging/arch/build_pkg.py <source folder> <output folder>`, or `packaging/aur/PKGBUILD`
+- **Windows:** `windows/build.sh` makes the installer with NSIS. `windows/solve.py`, `fetch.py` and `assemble.py` gather Python and GTK from conda-forge from scratch.
+- **Icons:** drawn in `art/glyphs.py`; `python3 tools/make_icons.py` writes them out.
+
+### Tests
+
+They need nothing from your own mail: the mail server is a pretend one, and the app runs off screen in a throwaway home folder.
+`tests/gui_*.py` each try a part of the app; `gui_hands.py` does it with a real pointer and a real keyboard, typing and dragging like a person,
+`gui_shown.py` looks whether every mail is really on the screen, also on a desktop that tells programs little (`bare`, `zero`),
+and `gui_every.py` presses the buttons and menu lines by the words on them, and checks that each does what it says (parts `window`, `rows`, `reading`).
+
+```
+python3 -m unittest tests.test_engine tests.test_mime tests.test_spam tests.test_config tests.test_writing tests.test_htmlview tests.test_single
+tests/run-gui.sh tests/gui_main.py
+tests/run-gui.sh tests/gui_hands.py
+tests/run-gui.sh tests/gui_shown.py bare
+tests/run-gui.sh tests/gui_every.py reading
+tests/wine/run.sh <installed Windows app> 240 tests/gui_windows.py
+tests/wine/twice.sh <installed Windows app>
+```
 
 ## Licence
 

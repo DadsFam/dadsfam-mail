@@ -1,8 +1,9 @@
 pkgbase = dadsfam-mail
 	pkgdesc = All your mailboxes in one place: a fast, private email app
-	pkgver = 1.7.0
+	pkgver = 2.0.0
 	pkgrel = 1
 	url = https://github.com/DadsFam/dadsfam-mail
+	install = dadsfam-mail.install
 	arch = any
 	license = GPL-3.0-or-later
 	depends = python
@@ -16,7 +17,7 @@ pkgbase = dadsfam-mail
 	optdepends = kwallet: keeps your mailbox passwords safe on KDE Plasma
 	optdepends = hunspell-en_gb: English spell check (UK and South African spelling)
 	optdepends = hunspell-en_us: English spell check (US spelling)
-	source = dadsfam-mail-1.7.0.tar.gz::https://github.com/DadsFam/dadsfam-mail/releases/download/v1.7.0/dadsfam-mail-1.7.0.tar.gz
-	sha256sums = 6b7f9e627694685c128c883204f40738cd6c2516b3460ade367a8c2f8ad26509
+	source = dadsfam-mail-2.0.0.tar.gz::https://github.com/DadsFam/dadsfam-mail/releases/download/v2.0.0/dadsfam-mail-2.0.0.tar.gz
+	sha256sums = fab403def74c861faef8385c304a5387df27a6d9118fe37e087122f57fbfe2d7
 
 pkgname = dadsfam-mail

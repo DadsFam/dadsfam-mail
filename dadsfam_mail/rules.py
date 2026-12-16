@@ -16,18 +16,18 @@ import re
 import uuid
 
 FIELDS = [
-    ("from", "Sender (name or address)"),
-    ("from_domain", "Sender's website / domain"),
-    ("to", "Sent to (To or Cc)"),
-    ("subject", "Subject"),
-    ("body", "Message text"),
-    ("any", "Sender, subject or text"),
-    ("people", "Sender or who it was sent to"),
-    ("header", "A header line (like List-Id)"),
-    ("attach", "Has an attachment"),
-    ("no_attach", "Has no attachment"),
-    ("only_me", "Sent only to me"),
-    ("every", "Every message"),
+    ("from", "The sender"),
+    ("from_domain", "The sender's company (after the @)"),
+    ("to", "Who it was sent to"),
+    ("subject", "The subject"),
+    ("body", "The words in the message"),
+    ("any", "Sender, subject or words"),
+    ("people", "Sender, or who it was sent to"),
+    ("attach", "There's a file with it"),
+    ("no_attach", "There's no file with it"),
+    ("only_me", "It was sent only to me"),
+    ("every", "It's any message at all"),
+    ("header", "A hidden header line"),
 ]
 # fields that need no words
 FLAG_FIELDS = {"attach", "no_attach", "only_me", "every"}
@@ -48,13 +48,13 @@ OPS = [
 NEGATIVE_OPS = {"not_contains", "is_not", "not_starts", "not_ends", "not_has_words"}
 
 ACTIONS = [
-    ("move", "Move to folder"),
-    ("copy", "Copy to folder"),
-    ("read", "Mark as read"),
-    ("star", "Star it"),
-    ("archive", "Archive"),
-    ("junk", "Move to Junk"),
-    ("delete", "Delete"),
+    ("move", "Move it to a folder"),
+    ("copy", "Put a copy in a folder"),
+    ("read", "Mark it as read"),
+    ("star", "Give it a star"),
+    ("archive", "Archive it"),
+    ("junk", "Move it to Junk"),
+    ("delete", "Delete it"),
 ]
 LEAVES_INBOX = {"move", "archive", "junk", "delete"}
 
@@ -94,12 +94,22 @@ def upgrade_all(rules):
     return [upgrade(r) for r in rules or ()]
 
 
-def needs_body(rules):
+def _uses(rules, fields):
     for r in rules or ():
         r = upgrade(r)
-        if r.get("enabled", True) and any(c.get("field") in ("body", "any", "header") for c in r["conditions"]):
+        if r.get("enabled", True) and any(c.get("field") in fields for c in r["conditions"]):
             return True
     return False
+
+
+def needs_body(rules):
+    """Some rule looks at the text of the message."""
+    return _uses(rules, ("body", "any"))
+
+
+def needs_headers(rules):
+    """Some rule looks at a header line the message list doesn't keep."""
+    return _uses(rules, ("header",))
 
 
 def _domain(addr):
@@ -193,6 +203,12 @@ def condition_true(cond, row, me=""):
         return _only_me(row, me)
     needle = (cond.get("value") or "").strip().lower()
     op = cond.get("op", "contains")
+    # "doesn't contain" is only true about something we could read. A message whose text or headers
+    # didn't arrive must never be moved or deleted because of what isn't known about it.
+    if fld == "header" and (not (cond.get("header") or "").strip() or row.get("_headers") is None):
+        return False
+    if fld in ("body", "any") and op in NEGATIVE_OPS and row.get("_body") is None:
+        return False
     if fld == "header":
         values = _header_values(row, cond.get("header"))
         if not needle:      # "the header is there"
@@ -290,9 +306,9 @@ def describe(rule, folder_label=None, account_title=None):
     for c in r["conditions"]:
         f = c.get("field", "from")
         if f == "attach":
-            parts.append("it has an attachment")
+            parts.append("there's a file with it")
         elif f == "no_attach":
-            parts.append("it has no attachment")
+            parts.append("there's no file with it")
         elif f == "every":
             parts.append("any message arrives")
         elif f == "header" and not (c.get("value") or "").strip():
@@ -303,8 +319,8 @@ def describe(rule, folder_label=None, account_title=None):
         elif f == "only_me":
             parts.append("it was sent only to me")
         else:
-            name = {"from": "the sender", "from_domain": "the sender's domain", "to": "it was sent to",
-                    "subject": "the subject", "body": "the text", "any": "the mail",
+            name = {"from": "the sender", "from_domain": "the sender's company", "to": "who it was sent to",
+                    "subject": "the subject", "body": "the message", "any": "the mail",
                     "people": "the sender or who it was sent to"}.get(f, fl.get(f, f).lower())
             parts.append(f"{name} {dict(OPS).get(c.get('op', 'contains'), 'contains')} “{c.get('value', '')}”")
     joiner = " or " if r.get("match") == "any" else " and "
@@ -313,7 +329,8 @@ def describe(rule, folder_label=None, account_title=None):
         do = a.get("do")
         if do in ("move", "copy"):
             f = a.get("folder") or ""
-            acts.append(f"{do} to {folder_label(f) if folder_label else f}")
+            f = folder_label(f) if folder_label else f
+            acts.append(f"move it to {f}" if do == "move" else f"put a copy in {f}")
         else:
             acts.append(dict(ACTIONS).get(do, do).lower())
     where = f" (in {account_title})" if account_title else ""

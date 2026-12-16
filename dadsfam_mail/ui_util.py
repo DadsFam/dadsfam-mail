@@ -221,6 +221,21 @@ def label(text="", css=(), xalign=0.0, wrap=False, ellipsize=False, selectable=F
     return lbl
 
 
+def fit_on_screen(win):
+    """Never open bigger than the screen."""
+    try:
+        surf = win.get_surface()
+        mon = Gdk.Display.get_default().get_monitor_at_surface(surf) if surf else None
+        if mon and not win.is_maximized():
+            g = mon.get_geometry()
+            w, h = win.get_default_size()
+            nw, nh = min(w, max(360, g.width - 24)), min(h, max(380, g.height - 72))
+            if (nw, nh) != (w, h):
+                win.set_default_size(nw, nh)
+    except Exception as e:
+        print("fit on screen:", e)
+
+
 def idle(fn, *args):
     def run():
         fn(*args)
@@ -257,3 +272,26 @@ def translate(src, dest, x, y):
         if len(r) == 2:
             return r[0], r[1]
     return None
+
+
+def mailto_parts(uri):
+    """mailto:a@x,b@y?subject=Hi&body=... -> ("a@x, b@y", {"subject": "Hi", "body": ...}); only harmless fields."""
+    from urllib.parse import unquote
+    rest = uri.split(":", 1)[1] if uri.lower().startswith("mailto:") else uri
+    to, _, query = rest.partition("?")
+    fields = {}
+    for bit in query.replace("&amp;", "&").split("&"):
+        k, _, v = bit.partition("=")
+        k = unquote(k).strip().lower()
+        if k in ("subject", "body", "cc", "bcc", "to", "in-reply-to"):      # never "attach": a link mustn't pick files
+            v = unquote(v)
+            fields[k] = ", ".join(x for x in (fields.get(k), v) if x) if k in ("cc", "bcc", "to") else v
+    to = ", ".join(x for x in (unquote(to).strip(), fields.pop("to", "")) if x)
+    return to, fields
+
+
+def app_config(key):
+    """A setting, from places that don't know the app object."""
+    app = Gio.Application.get_default()
+    cfg = getattr(app, "config", None)
+    return cfg.get(key) if cfg is not None else None

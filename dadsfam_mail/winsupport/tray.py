@@ -4,9 +4,13 @@ Click it to open the app; right-click for Open, Check for new mail and Quit.
 New-mail pop-ups come from this icon too, and clicking one opens that message.
 It runs on its own small thread with a hidden window, as Windows requires.
 Anything that goes wrong here only switches the tray icon off; the app carries on.
+
+Windows hands everything about the icon to Explorer and waits for it. That took up to 0.7 s on a test PC, and it can take
+for ever when Explorer hangs. So the app's window never does that itself: the icon's thread and a helper thread do.
 """
 import ctypes
 import threading
+import time
 from ctypes import wintypes
 
 LRESULT = wintypes.LPARAM
@@ -131,14 +135,13 @@ class TrayIcon:
         self.on_open, self.on_check, self.on_quit, self.on_balloon = on_open, on_check, on_quit, on_balloon
         self.main = call_in_main
         self.hwnd = None
-        self.ready = threading.Event()
         self.failed = False
         self._balloon_token = None
+        self._tip, self._balloons, self._sending = None, [], False      # still to be told to Explorer
         self._taskbar_created = None             # set once the window exists; the window gets messages before that
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True, name="tray-icon")
         self._thread.start()
-        self.ready.wait(5)
 
     # thread
     def _run(self):
@@ -161,13 +164,13 @@ class TrayIcon:
                                          a["GetSystemMetrics"](SM_CYSMICON), LR_LOADFROMFILE)
             self.hicon_big = a["LoadImageW"](None, self.icon_path, IMAGE_ICON, a["GetSystemMetrics"](SM_CXICON),
                                              a["GetSystemMetrics"](SM_CYICON), LR_LOADFROMFILE)
-            self._add()
+            if not self._add():
+                threading.Thread(target=self._try_again, daemon=True, name="tray-again").start()
+            self._post()
         except Exception as e:  # never take the app down
             print("tray icon:", e)
             self.failed = True
-            self.ready.set()
             return
-        self.ready.set()
         msg = MSG()
         while a["GetMessageW"](ctypes.byref(msg), None, 0, 0) > 0:
             a["TranslateMessage"](ctypes.byref(msg))
@@ -186,9 +189,17 @@ class TrayIcon:
         nid.uCallbackMessage = CALLBACK_MSG
         nid.hIcon = self.hicon
         nid.szTip = self.tooltip[:127]
-        self.a["Shell_NotifyIconW"](NIM_ADD, ctypes.byref(nid))
+        done = self.a["Shell_NotifyIconW"](NIM_ADD, ctypes.byref(nid))
         nid.uVersion = NOTIFYICON_VERSION_4
         self.a["Shell_NotifyIconW"](NIM_SETVERSION, ctypes.byref(nid))
+        return bool(done)
+
+    def _try_again(self):
+        """Just after signing in, Explorer can be too busy for a new icon."""
+        for wait in (2, 3, 5, 10, 20, 40):
+            time.sleep(wait)
+            if self.failed or not self.hwnd or self._add():
+                return
 
     def _wndproc(self, hwnd, msg, wparam, lparam):
         try:
@@ -236,50 +247,53 @@ class TrayIcon:
         if fn:
             self.main(fn)
 
-    # any thread
+    # any thread; neither of these waits
     def set_tooltip(self, text):
-        """Change the words shown when the pointer rests on the tray icon.
-
-        Windows hands this to Explorer and waits for it, which took up to 0.7 s on a test PC and froze
-        the window every time a message was marked read. So it's sent from a helper thread, only the
-        newest words are sent, and unchanged words aren't sent at all."""
-        if self.failed or not self.hwnd or text == self.tooltip:
+        """Change the words shown when the pointer rests on the tray icon. Only the newest words are sent."""
+        if self.failed or text == self.tooltip:
             return
         self.tooltip = text
-        with self._lock:
-            self._tip_pending = text
-            if getattr(self, "_tip_busy", False):
-                return
-            self._tip_busy = True
-        threading.Thread(target=self._send_tips, daemon=True, name="tray-tooltip").start()
-
-    def _send_tips(self):
-        while True:
-            with self._lock:
-                text = getattr(self, "_tip_pending", None)
-                self._tip_pending = None
-                if text is None:
-                    self._tip_busy = False
-                    return
-            try:
-                nid = self._nid(NIF_TIP | NIF_SHOWTIP)
-                nid.szTip = text[:127]
-                self.a["Shell_NotifyIconW"](NIM_MODIFY, ctypes.byref(nid))
-            except Exception as e:
-                print("tray tooltip:", e)
+        self._post(tip=text)
 
     def notify(self, title, body, token=None):
-        """A Windows pop-up from the tray icon. Returns False if it couldn't be shown."""
-        if self.failed or not self.hwnd:
-            return False
-        self._balloon_token = token
-        nid = self._nid(NIF_INFO)
-        nid.szInfoTitle = (title or "DadsFam Mail")[:63]
-        nid.szInfo = (body or " ")[:255]
-        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON
-        nid.hBalloonIcon = self.hicon_big
-        return bool(self.a["Shell_NotifyIconW"](NIM_MODIFY, ctypes.byref(nid)))
+        """A Windows pop-up from the tray icon."""
+        if not self.failed:
+            self._post(balloon=((title or "DadsFam Mail")[:63], (body or " ")[:255], token))
+
+    def _post(self, tip=None, balloon=None):
+        with self._lock:
+            if tip is not None:
+                self._tip = tip
+            if balloon is not None:
+                self._balloons = self._balloons[-4:] + [balloon]
+            if self._sending or not self.hwnd:          # (no window yet: _run() sends them in a moment)
+                return
+            self._sending = True
+        threading.Thread(target=self._send, daemon=True, name="tray-words").start()
+
+    def _send(self):
+        while True:
+            with self._lock:
+                tip, self._tip = self._tip, None
+                balloon = self._balloons.pop(0) if self._balloons else None
+                if tip is None and balloon is None:
+                    self._sending = False
+                    return
+            try:
+                if tip is not None:
+                    nid = self._nid(NIF_TIP | NIF_SHOWTIP)
+                    nid.szTip = tip[:127]
+                    self.a["Shell_NotifyIconW"](NIM_MODIFY, ctypes.byref(nid))
+                if balloon is not None:
+                    nid = self._nid(NIF_INFO)
+                    nid.szInfoTitle, nid.szInfo, self._balloon_token = balloon
+                    nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON
+                    nid.hBalloonIcon = self.hicon_big
+                    self.a["Shell_NotifyIconW"](NIM_MODIFY, ctypes.byref(nid))
+            except Exception as e:
+                print("tray icon:", e)
 
     def close(self):
         if self.hwnd and not self.failed:
             self.a["PostMessageW"](self.hwnd, WM_CLOSE, 0, 0)
+            self._thread.join(1.0)                       # else the icon stays behind until the pointer passes over it

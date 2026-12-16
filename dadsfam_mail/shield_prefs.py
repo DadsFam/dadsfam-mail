@@ -1,247 +1,196 @@
-"""Preferences page: spam and scam checks, and the link to DadsFam Shield."""
+"""The Junk and scams page in Settings: the checks, blocked senders, and the link to DadsFam Shield."""
 import threading
 
 from gi.repository import Adw, GLib, Gtk
 
-from . import spam
-from . import SECRET_STORE
-from .ui_util import esc, open_uri
+from . import SECRET_STORE, spam
+from . import rules as R
+from .setrows import button
+from .ui_util import open_uri
+from .widgets import Note, box, busy, spinner, text
 
 
-def _status_text(st):
-    st = st or {}
-    bits = []
-    if st.get("connected") or st.get("through_pro"):
-        bits.append("This website is on DadsFam Shield" + (" through PRO" if st.get("through_pro") else "") + ".")
-    else:
-        bits.append("Your website answered, but it isn't connected to DadsFam Shield yet, so only its own "
-                    "Brain and lists are used.")
-    if st.get("lists_shield_checks"):
-        bits.append(f"Shield checks {st['lists_shield_checks']} public spam lists for it.")
-    return " ".join(bits)
+def fill_junk(p):
+    app, cfg = p.app, p.cfg
+    on = [a for a in cfg.accounts if a.enabled]
+    p.group("Checking new mail", "Every new message is looked at the moment it comes in. Mail from people you've written to is never treated as junk.")
+    p.switch("Look for junk and scams", "Doubtful mail gets a warning above it, with the reasons", "spam_check", also="spam phishing check")
+    p.switch("Move sure junk away by itself", "Only when the checks agree. It goes to Junk, and you can undo it.", "spam_move", also="spam automatic")
 
-
-def build_spam_page(prefs, page=None):
-    app = prefs.app
-    cfg = app.config
-    if page is None:
-        page = Adw.PreferencesPage(title="Spam and Shield", icon_name="dfm-spam-symbolic")
-
-    # checks
-    g = Adw.PreferencesGroup(title="Spam and scam checks",
-                             description="New mail in your Inbox is checked the moment it arrives. "
-                                         "Mail from people you've written to is never treated as spam.")
-    page.add(g)
-    on = Adw.SwitchRow(title="Check new mail for spam and scams", active=cfg.get("spam_check"))
-    on.connect("notify::active", lambda r, *_: cfg.set("spam_check", r.get_active()))
-    g.add(on)
-    mv = Adw.SwitchRow(title="Move mail that is surely spam to Junk",
-                       subtitle="Only when the checks agree it's spam. You get an Undo button every time.",
-                       active=cfg.get("spam_move"))
-    mv.connect("notify::active", lambda r, *_: cfg.set("spam_move", r.get_active()))
-    g.add(mv)
-
-    own = Adw.ActionRow(title="Your own filter")
-    own.set_subtitle_lines(3)
-
-    def own_text():
-        s, h = app.store.spam_totals()
-        if s + h == 0:
-            return "Hasn't learned anything yet. Press Learn, or mark mail as Junk / Not junk."
-        ready = "Ready." if spam.OwnFilter(app.store).ready() else "Needs a few more examples of each."
-        return f"Learned from {s} junk and {h} real messages on this computer. {ready}"
-    own.set_subtitle(own_text())
-    prefs.refresh_spam_page = lambda: own.set_subtitle(own_text())
-    learn = Gtk.Button(valign=Gtk.Align.CENTER, tooltip_text="Learn from what's in your Junk folders now")
-    learn.set_child(Adw.ButtonContent(icon_name="dfm-spam-symbolic", label="Learn from Junk"))
-    learn.add_css_class("flat")
-
-    def do_learn(*_):
-        accs = [a for a in cfg.accounts if a.enabled]
-        left = [len(accs)]
-        learn.set_sensitive(False)
-
-        def done(res, err):
-            left[0] -= 1
-            if left[0] <= 0:
-                learn.set_sensitive(True)
-                own.set_subtitle(own_text())
-                seeded = set(cfg.get("spam_seeded") or []) | {a.id for a in accs}
-                cfg.set("spam_seeded", sorted(seeded))
-                prefs.add_toast(Adw.Toast(title="Done. Your filter learned from your Junk folders."))
-        for a in accs:
-            app.service.seed_spam_filter(a.id, callback=done)
-        if not accs:
-            learn.set_sensitive(True)
-    learn.connect("clicked", do_learn)
-    own.add_suffix(learn)
-    g.add(own)
-
-    chk = Adw.ActionRow(title="Check what's already in my Inbox",
-                        subtitle="Looks at your newest Inbox mail that hasn't been checked yet")
-    chk_btn = Gtk.Button(label="Check now", valign=Gtk.Align.CENTER)
-    chk_btn.add_css_class("flat")
-
-    def do_check(*_):
+    def check():
         if not cfg.get("spam_check"):
-            prefs.add_toast(Adw.Toast(title="Switch on the spam checks first"))
+            p.dialog.toast("Switch on “Look for junk and scams” first")
             return
-        total = [0, 0, 0]
-        accs = [a for a in cfg.accounts if a.enabled]
-        waiting = []
+        total, waiting = [0, 0, 0], []
 
-        def done(n, flagged):
+        def done(n, bad):
             total[0] += 1
             total[1] += n
-            total[2] += flagged
+            total[2] += bad
             if total[0] >= len(waiting):
-                prefs.add_toast(Adw.Toast(title=f"Checked {total[1]} message(s): {total[2]} look like spam"))
-        for a in accs:
+                n, bad = total[1:]
+                p.dialog.toast(f"Looked at {n} message{'s' if n != 1 else ''}: " + (f"{bad} look{'s' if bad == 1 else ''} like junk" if bad else "nothing bad"), timeout=7)
+        for a in on:
             if app.service.check_spam_now(a.id, callback=done):
                 waiting.append(a.id)
         if not waiting:
-            prefs.add_toast(Adw.Toast(title="Everything in your Inbox is already checked"))
-    chk_btn.connect("clicked", do_check)
-    chk.add_suffix(chk_btn)
-    g.add(chk)
+            p.dialog.toast("Everything in your Inbox has been looked at already")
+    p.row("Look at my Inbox now", "The newest messages that haven't been looked at yet", "search", run=check, arrow=True, also="scan check spam")
 
-    # Shield
-    s = Adw.PreferencesGroup(
-        title="DadsFam Shield",
-        description="Link the app to your WordPress website that runs DadsFam Anti-Spam. Its Brain, fed by "
-                    "DadsFam Shield's shared spam fingerprints, scam websites and public spam lists, then checks "
-                    "your new mail too, just like the DadsFam Mailbox plugin does. Type your website below, for example mysite.co.za.")
-    page.add(s)
-    use = Adw.SwitchRow(title="Use DadsFam Shield", active=cfg.get("shield_on"))
-    s.add(use)
-    site = Adw.EntryRow(title="Your website", text=cfg.get("shield_site") or "")
-    s.add(site)
+    p.group("Your own junk filter", "It learns from what you mark as Junk and Not junk, on this computer only.")
+    own = p.row("What it knows", "", "sparkle", also="learn bayes training")
+    b = button("sparkle", "Learn now", lambda: learn(), "Learn from what's in your Junk folders", css=("flat",))
+    own.add_suffix(b)
 
-    status = Adw.ActionRow(title="Not linked yet",
-                           subtitle="Press Connect. Your browser opens your website: log in if it asks, then press "
-                                    "“Yes, I approve this connection”. That's all.")
-    status.set_title_lines(4)
-    status.set_subtitle_lines(4)
-    spin = Gtk.Spinner(valign=Gtk.Align.CENTER)
-    connect = Gtk.Button(valign=Gtk.Align.CENTER)
-    connect.set_child(Adw.ButtonContent(icon_name="network-transmit-receive-symbolic", label="Connect"))
-    connect.add_css_class("suggested-action")
-    connect.add_css_class("pill")
-    status.add_suffix(spin)
-    status.add_suffix(connect)
+    def say():
+        s, h = app.store.spam_totals()
+        own.set_subtitle("Nothing yet. Let it learn from your Junk folders, or mark some mail as Junk." if s + h == 0 else
+                         f"It learned from {s} junk and {h} real messages. " + ("It's ready." if spam.OwnFilter(app.store).ready() else "It needs a few more of each."))
 
-    s.add(status)
+    def learn():
+        left = [len(on)]
+        busy(b, True)
+        b.set_sensitive(False)
 
-    linked_row = Adw.ActionRow(title="Linked")
-    linked_row.set_subtitle_lines(3)
-    retest = Gtk.Button(label="Test again", valign=Gtk.Align.CENTER)
-    retest.add_css_class("pill")
-    unlink = Gtk.Button(label="Unlink", valign=Gtk.Align.CENTER)
-    unlink.add_css_class("pill")
-    unlink.add_css_class("destructive-action")
-    lspin = Gtk.Spinner(valign=Gtk.Align.CENTER)
-    lbox = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
-    lbox.append(lspin)
-    lbox.append(retest)
-    lbox.append(unlink)
-    linked_row.add_suffix(lbox)
-    s.add(linked_row)
+        def done(_res, err, aid):
+            left[0] -= 1
+            if not err:
+                cfg.set("spam_seeded", sorted(set(cfg.get("spam_seeded") or []) | {aid}))
+            if left[0] <= 0:
+                busy(b, False)
+                b.set_sensitive(True)
+                say()
+                p.dialog.toast("Your filter learned from your Junk folders")
+        for a in on:
+            app.service.seed_spam_filter(a.id, callback=lambda r, e, x=a.id: done(r, e, x))
+        if not on:
+            busy(b, False)
+            b.set_sensitive(True)
+    say()
 
-    teach = Adw.SwitchRow(title="Teach my website's Brain when I mark Junk or Not junk",
-                          subtitle="So your website and this app get better together",
-                          active=cfg.get("shield_teach"))
-    teach.connect("notify::active", lambda r, *_: cfg.set("shield_teach", r.get_active()))
-    s.add(teach)
+    # ------------------------------------------------------------ blocked and trusted
+    p.group("Blocked senders", "Mail from them goes straight to Junk.")
 
-    # the old way, for websites older than WordPress 7.0
-    manual = Adw.ExpanderRow(title="Other way: paste an Application Password",
-                             subtitle="Only if Connect doesn't work (for example on WordPress older than 7.0)")
-    user = Adw.EntryRow(title="WordPress username (an administrator)", text=cfg.get("shield_user") or "")
-    manual.add_row(user)
-    pw = Adw.PasswordEntryRow(title="Application Password")
-    manual.add_row(pw)
-    man_row = Adw.ActionRow(title="Connect with this password")
-    man_btn = Gtk.Button(label="Connect", valign=Gtk.Align.CENTER)
-    man_btn.add_css_class("suggested-action")
-    man_row.add_suffix(man_btn)
-    manual.add_row(man_row)
-    for i, text in enumerate((
-            "Log in to your website's WordPress admin as an administrator.",
-            "Go to Users → Profile and scroll down to “Application Passwords”.",
-            "Type “DadsFam Mail” as the name and press “Add New Application Password”.",
-            "Copy the password it shows (it looks like abcd efgh ijkl mnop qrst uvwx) and paste it above.",
-            "Press Connect on the row above."), 1):
-        r = Adw.ActionRow(title=esc(f"{i}. {text}"))
-        r.set_title_lines(3)
-        manual.add_row(r)
-    s.add(manual)
+    def add(row):
+        who = R.normalise_block(row.get_text())
+        if "." not in who.rpartition("@")[2] or " " in who:
+            p.dialog.toast("Type an email address, or @ and a company, like @example.com")
+            return
+        lst = list(cfg.get("blocked_senders") or [])
+        if who not in lst:
+            cfg.set("blocked_senders", lst + [who])
+        p.refresh()
 
+    def free(who):
+        was = list(cfg.get("blocked_senders") or [])
+        cfg.set("blocked_senders", [x for x in was if x != who])
+        p.refresh()
+
+        def back():
+            cfg.set("blocked_senders", was)
+            p.refresh()
+        p.dialog.toast(f"{who} isn't blocked any more", "Undo", back, timeout=8)
+    p.entry("Block an address, or @ and a whole company", run=add, apply=True, also="blocked senders blacklist")
+    blocked = sorted(cfg.get("blocked_senders") or [])
+    for who in blocked[:300]:
+        p.row(who, "Everybody there" if "@" not in who[1:] else "", "person-off", [button("close", "Let through", lambda w=who: free(w), css=("flat",), size=14)], also="blocked")
+
+    p.group("Senders you said are fine", "Their mail is never called junk.")
+    trusted = sorted(cfg.get("spam_trusted") or [])
+
+    def untrust(who):
+        cfg.set("spam_trusted", [x for x in cfg.get("spam_trusted") or [] if x != who])
+        app.service.spam.forget_people()
+        p.refresh()
+    for who in trusted[:300]:
+        p.row(who, "", "person-check", [button("close", "Take away", lambda w=who: untrust(w), css=("flat",), size=14)], also="trusted fine allow whitelist")
+    if not trusted:
+        p.row("Nobody yet", "Press “It's fine” or “Not junk” on a message to add its sender.", "person-check", also="trusted allow whitelist")
+    _shield(p)
+
+
+# ---------------------------------------------------------------- DadsFam Shield
+def _status_words(st):
+    st = st or {}
+    if st.get("connected") or st.get("through_pro"):
+        out = "Your website is on DadsFam Shield" + (" through PRO" if st.get("through_pro") else "") + "."
+    else:
+        out = "Your website answers, but it isn't on DadsFam Shield yet, so only its own Brain and lists are used."
+    if st.get("lists_shield_checks"):
+        out += f" Shield looks in {st['lists_shield_checks']} public junk lists for it."
+    return out
+
+
+def _shield(p):
+    app, cfg = p.app, p.cfg
+    p.group("DadsFam Shield", "For people with their own WordPress website that has the DadsFam Anti-Spam plugin. Your website's Brain, "
+            "fed by everything Shield learns, then looks at your new mail too.")
     waiting = {"approval": None}
+    holder = box(vertical=True, gap=10)
+    p.groups[-1].add(holder)
+    note = Note("shield", "info", "", "")
+    wheel = spinner(20)
+    wheel.set_visible(False)
+    site = Gtk.Entry(text=(cfg.get("shield_site") or "").replace("https://", ""), placeholder_text="Your website, like mysite.co.za", hexpand=True)
+    b_link = button("link", "Connect", lambda: connect(), css=("solid",))
+    b_test = button("reload", "Test again", lambda: test())
+    b_off = button("close", "Unlink", lambda: unlink(), css=("flat", "danger"), size=15)
+    note.side.append(wheel)
+    note.side.append(b_test)
+    note.side.append(b_off)
+    ask_row = box(site, b_link, gap=8)
+    site.connect("activate", lambda *_: connect())
+    holder.append(note)
+    holder.append(ask_row)
+    p.found.append(("dadsfam shield wordpress website anti-spam brain connect link", "DadsFam Shield", "Let your own website check your mail too", site))
 
     def has_link():
         w, u = (cfg.get("shield_site") or "").strip(), (cfg.get("shield_user") or "").strip()
-        if not (w and u):
-            return False
         try:
-            return bool(spam.keyring.lookup(spam.shield_key(w, u), spam.KEYRING_KIND))
+            return bool(w and u and spam.keyring.lookup(spam.shield_key(w, u), spam.KEYRING_KIND))
         except Exception:
             return False
 
-    def show_linked():
-        on = has_link()
-        linked_row.set_visible(on)
-        status.set_visible(not on)
-        if on:
-            linked_row.set_title(esc("Linked to " + (cfg.get("shield_site") or "").replace("https://", "") +
-                                     ("" if cfg.get("shield_on") else " (switched off)")))
-            if not linked_row.get_subtitle():
-                linked_row.set_subtitle(esc("As " + (cfg.get("shield_user") or "") +
-                                            ". New Inbox mail is checked by your website too."))
-    show_linked()
-
-    def busy(on, text=None):
-        connect.set_sensitive(not on)
-        man_btn.set_sensitive(not on)
-        retest.set_sensitive(not on)
-        (spin.start if on else spin.stop)()
-        (lspin.start if on else lspin.stop)()
-        unlink.set_sensitive(not on)
-        if text is not None:
-            status.set_title(esc(text))
-
-    def fail(text):
-        busy(False)
-        linked_row.set_visible(False)
-        status.set_visible(True)
-        status.set_title(esc(text))
-        status.set_subtitle("")
+    def show(title="", words="", kind="info", work=False):
+        linked = has_link()
+        if not title:
+            name = (cfg.get("shield_site") or "").replace("https://", "")
+            if linked and cfg.get("shield_on"):
+                title, words, kind = f"Linked to {name}", words or f"As {cfg.get('shield_user')}. Your website looks at new mail too.", "good"
+            elif linked:
+                title, words = f"Linked to {name}, but switched off", "Switch it on below."
+            else:
+                title, words = "Not linked", "Type your website and press Connect. Your browser opens your website: log in if it asks, then press “Yes, I approve this connection”."
+        note.say(title, words, kind, {"good": "shield-check", "bad": "shield-alert"}.get(kind, "shield"))
+        wheel.set_visible(work)
+        ask_row.set_visible(not linked)
+        b_link.set_sensitive(not work)
+        b_test.set_visible(linked and not work)
+        b_off.set_visible(linked and not work)
         return False
 
-    def test_link(w, u, secret):
-        """Check the link really works, then switch it on."""
+    def fail(words):
+        return show("That didn't work", str(words), "bad")
+
+    def check_link(w, u, secret):
         client = spam.ShieldClient(w, u, secret)
-        busy(True, "Checking the link with your website…")
+        show("Testing the link…", "", work=True)
 
         def work():
             try:
                 st = client.status()
-                client.analyze("Hello, this is a quick test from DadsFam Mail to see that checks work.",
-                               "DadsFam Mail test")
-                GLib.idle_add(finish, st)
+                client.analyze("Hello, this is a quick test from DadsFam Mail to see that checks work.", "DadsFam Mail test")
+                GLib.idle_add(good, st)
             except spam.ShieldError as e:
                 GLib.idle_add(fail, str(e))
             except Exception as e:
                 GLib.idle_add(fail, f"Something went wrong: {e}")
 
-        def finish(st):
-            busy(False)
-            pw.set_text("")
+        def good(st):
             cfg.set("shield_on", True)
-            if not use.get_active():
-                use.set_active(True)
-            linked_row.set_subtitle(esc(_status_text(st)))
-            show_linked()
-            prefs.add_toast(Adw.Toast(title="Linked to DadsFam Shield through your website"))
+            use.set_active(True)
+            show(words=_status_words(st))
+            p.dialog.toast("Your website looks at your new mail too now")
             return False
         threading.Thread(target=work, daemon=True).start()
 
@@ -249,124 +198,85 @@ def build_spam_page(prefs, page=None):
         try:
             spam.save_password(w, u, secret)
         except Exception as e:
-            return fail(f"Couldn't save the link in the {SECRET_STORE}: {e}")
-        cfg.settings["shield_site"], cfg.settings["shield_user"] = w, u
-        cfg.save()
-        user.set_text(u)
-        site.set_text(w.replace("https://", ""))
-        test_link(w, u, secret)
+            return fail(f"The link couldn't be saved in the {SECRET_STORE}: {e}")
+        cfg.set_many({"shield_site": w, "shield_user": u})
+        check_link(w, u, secret)
         return False
 
-    def do_connect(*_):
+    def stop_waiting():
         if waiting["approval"]:
             waiting["approval"].cancel()
             waiting["approval"] = None
+
+    def connect():
+        stop_waiting()
         w = site.get_text().strip()
-        busy(True, "Finding your website…")
-        status.set_subtitle("")
+        if not w:
+            site.grab_focus()
+            return
+        show("Looking for your website…", "", work=True)
 
         def approved(base, u, secret, err):
             waiting["approval"] = None
-            if err:
-                GLib.idle_add(fail, err)
-            else:
-                GLib.idle_add(keep, base, u, secret)
+            GLib.idle_add(fail, err) if err else GLib.idle_add(keep, base, u, secret)
+
+        def opened(appr):
+            open_uri(appr.url, p.dialog)
+            show("Waiting for you in your browser…", "Log in if it asks, then press “Yes, I approve this connection”. If no browser opened, press Connect again.", work=True)
+            b_link.set_sensitive(True)
+            return False
 
         def work():
             try:
                 base, auth = spam.discover(w)
+                waiting["approval"] = appr = spam.BrowserApproval(base, auth, approved)
+                GLib.idle_add(opened, appr)
             except spam.ShieldError as e:
                 GLib.idle_add(fail, str(e))
-                return
-            try:
-                appr = spam.BrowserApproval(base, auth, approved)
             except OSError as e:
-                GLib.idle_add(fail, f"Couldn't start the link on this computer: {e}")
-                return
-            waiting["approval"] = appr
-            GLib.idle_add(opened, appr)
-
-        def opened(appr):
-            open_uri(appr.url, prefs)
-            status.set_title("Waiting for you in your browser…")
-            status.set_subtitle("Log in if it asks, then press “Yes, I approve this connection”. "
-                                "If no browser opened, press Connect again.")
-            return False
+                GLib.idle_add(fail, f"The link couldn't be started on this computer: {e}")
         threading.Thread(target=work, daemon=True).start()
-    connect.connect("clicked", do_connect)
 
-    def do_manual(*_):
-        w, u, p = spam._norm_site(site.get_text()), user.get_text().strip(), pw.get_text().strip()
-        if not w or not u or not p:
-            manual.set_expanded(True)
-            return fail("Fill in your website, your WordPress username and the Application Password first.")
-        keep(w, u, p)
-    man_btn.connect("clicked", do_manual)
-
-    def do_retest(*_):
+    def test():
         w, u = cfg.get("shield_site") or "", cfg.get("shield_user") or ""
         try:
             secret = spam.keyring.lookup(spam.shield_key(w, u), spam.KEYRING_KIND)
         except Exception:
             secret = None
-        if secret:
-            test_link(w, u, secret)
-        else:
-            fail(f"The link's password is missing from the {SECRET_STORE}. Press Connect to link again.")
-    retest.connect("clicked", do_retest)
+        check_link(w, u, secret) if secret else fail(f"The link's password isn't in the {SECRET_STORE} any more. Press Connect to link again.")
 
-    def do_unlink(*_):
+    def unlink():
         spam.forget_link(cfg)
         use.set_active(False)
-        linked_row.set_subtitle("")
-        status.set_title("Unlinked. Press Connect to link again.")
-        status.set_subtitle("")
-        show_linked()
-    unlink.connect("clicked", do_unlink)
+        show()
+        p.dialog.toast("Unlinked")
+    p.on_close = [stop_waiting]
 
-    def on_use(row, *_):
-        cfg.set("shield_on", row.get_active())
-        if row.get_active() and not has_link():
-            status.set_title("Press Connect to link your website.")
-        show_linked()
-    use.connect("notify::active", on_use)
+    def flip(on):
+        if on and not has_link():
+            site.grab_focus()
+        show()
+    use = p.switch("Let my website look at new mail", "", "shield_on", run=flip, also="dadsfam shield")
+    p.switch("Teach my website too", "When you mark mail as Junk or Not junk here, your website's Brain learns from it as well", "shield_teach", also="brain learn dadsfam shield")
+    p.row("What is sent", "Only to your own website: the subject, the first part of the text, the links and the sender's address of new Inbox mail. Never mail from "
+          "people you've written to.", "info", also="privacy dadsfam shield")
 
-    def gone(*_):
-        if waiting["approval"]:
-            waiting["approval"].cancel()
-            waiting["approval"] = None
-    page.connect("unrealize", gone)
+    fold = p.fold("Connect doesn't work?", "Paste an Application Password instead, for instance with WordPress older than 7.0", "key", also="application password wordpress")
+    user, pw = Adw.EntryRow(title="WordPress user name (an administrator)", text=cfg.get("shield_user") or ""), Adw.PasswordEntryRow(title="Application Password")
+    steps = text("1. Log in to your website's WordPress as an administrator.\n2. Open Users, Profile, and go down to “Application Passwords”.\n"
+                 "3. Type “DadsFam Mail” as the name and press “Add New Application Password”.\n4. Copy the password it shows and paste it in the box above.", "dim", wrap=True)
+    for side in ("start", "end", "top", "bottom"):
+        getattr(steps, f"set_margin_{side}")(14)
+    go = p.dress(Adw.ActionRow(), "Then")
 
-    priv = Adw.ActionRow(title="What gets sent",
-                         subtitle="Only to your own website: the subject, the first part of the text, the links and "
-                                  "the sender's address of new Inbox mail. Never mail from people you've written to. "
-                                  f"The link's password is kept in the {SECRET_STORE}, and you can Unlink at any time.")
-    priv.set_subtitle_lines(4)
-    s.add(priv)
-    lim = Adw.ActionRow(title="Good to know",
-                        subtitle="Shield only links websites, so the app reaches Shield through your website. The app "
-                                 "teaches your website's Brain; your website shares what it blocks with Shield.")
-    lim.set_subtitle_lines(4)
-    s.add(lim)
-
-    # trusted
-    t = Adw.PreferencesGroup(title="Senders you said are fine")
-    page.add(t)
-    trusted = cfg.get("spam_trusted") or []
-    tr = Adw.ActionRow(title=f"{len(trusted)} sender(s)",
-                       subtitle=esc(", ".join(trusted[:6]) + ("…" if len(trusted) > 6 else "")) if trusted else
-                       "Press “It's fine” or “Not junk” on a message to add its sender")
-    if trusted:
-        clr = Gtk.Button(label="Clear", valign=Gtk.Align.CENTER)
-        clr.add_css_class("flat")
-
-        def do_clear(*_):
-            cfg.set("spam_trusted", [])
-            app.service.spam.forget_people()
-            tr.set_title("0 sender(s)")
-            tr.set_subtitle("")
-            clr.set_visible(False)
-        clr.connect("clicked", do_clear)
-        tr.add_suffix(clr)
-    t.add(tr)
-    return page
+    def manual():
+        w, u, s = spam._norm_site(site.get_text()), user.get_text().strip(), pw.get_text().strip()
+        if not (w and u and s):
+            fail("Fill in your website, your WordPress user name and the Application Password first.")
+        else:
+            pw.set_text("")
+            keep(w, u, s)
+    go.add_suffix(button("link", "Connect with this password", manual))
+    for r in (user, pw, steps, go):
+        fold.add_row(r)
+    show()

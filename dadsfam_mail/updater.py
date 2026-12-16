@@ -263,11 +263,24 @@ def exe_says(path):
     return ("dadsfam-mail" if name == "DadsFam Mail" else name), ver
 
 
-def _private_dir():
+def _updates_folder():
     if WINDOWS:
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DadsFam Mail" / "updates"
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "dadsfam-mail"
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "DadsFam Mail" / "updates"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "dadsfam-mail"
+
+
+def clean_up(older_than=20 * 3600):
+    """An update's file isn't needed once it's installed. (On Windows the installer can't throw itself away.)"""
+    for old in _updates_folder().glob("update-*"):
+        try:
+            if time.time() - old.stat().st_mtime > older_than:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def _private_dir():
+    base = _updates_folder()
     base.mkdir(parents=True, exist_ok=True)
     os.chmod(base, 0o700)
     for old in base.glob("update-*"):         # leftovers from an earlier update

@@ -1,0 +1,24 @@
+<html><body><p>@tebogo-n requested changes on this pull request.</p>
+<p>Thanks, this is nearly there. Two things before it can go in:</p>
+<ol>
+<li>The date is formatted twice, see below.</li>
+<li>Please add a test for an <code class="notranslate">empty</code> list.</li>
+</ol>
+<hr>
+<p>In <a href="https://git.example.com/acme/stock/pull/218#discussion_r1">src/report.py</a>:</p>
+<pre style="color:#555">&gt; +    for row in rows:
+&gt; +        day = row.date.strftime("%d/%m/%Y")
+&gt; +        out.append(f"{day:&gt;12} {row.name:&lt;30} {row.total:&gt;10.2f}")  # widths match the header of the printed report
+</pre>
+<p>How about keeping the date as it is until it is printed?</p>
+
+<div class="highlight highlight-source-python" dir="auto"><pre class="notranslate" style="background:#f6f8fa;padding:12px;border-radius:6px;overflow:auto;font-size:85%;line-height:1.45"><span class="pl-k" style="color:#cf222e">def</span> <span class="pl-en" style="color:#8250df">lines</span>(<span class="pl-s1">rows</span>):
+    <span style="color:#cf222e">for</span> row <span style="color:#cf222e">in</span> rows:
+        <span style="color:#cf222e">yield</span> row.date, row.name, row.total</pre></div>
+<blockquote><p>It was like this when I got here.</p></blockquote>
+<p>I know <g-emoji class="g-emoji" alias="smile">😄</g-emoji> but we touch it now, so let&#39;s fix it.</p>
+
+<table role="table"><thead><tr><th>File</th><th align="right">Before</th><th align="right">After</th></tr></thead><tbody><tr><td>report.py</td><td align="right">212</td><td align="right">187</td></tr><tr><td>dates.py</td><td align="right">0</td><td align="right">31</td></tr></tbody></table>
+
+<p style="font-size:small;-webkit-text-size-adjust:none;color:#666;">&mdash;<br />Reply to this email directly, <a href="https://git.example.com/acme/stock/pull/218#pullrequestreview-1">view it on the website</a>, or <a href="https://git.example.com/notifications/unsubscribe/AAAB">unsubscribe</a>.<br />You are receiving this because your review was requested.<img src="https://git.example.com/notifications/beacon/AAAB.gif" height="1" width="1" alt="" /><span style="color: transparent; font-size: 0; display: none; visibility: hidden; overflow: hidden; opacity: 0; width: 0; height: 0; max-width: 0; max-height: 0; mso-hide: all">Message ID: <span>&lt;acme/stock/pull/218/review/1@git.example.com&gt;</span></span></p>
+<script type="application/ld+json">[{"@context": "http://schema.org","@type": "EmailMessage"}]</script></body></html>

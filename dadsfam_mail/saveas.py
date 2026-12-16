@@ -1,17 +1,16 @@
-"""Save emails to files, like Outlook's “Save as”: a PDF (best for reading, printing or uploading to Claude)
-or the email file itself (.eml), which keeps everything, attachments included, and opens in any mail app."""
+"""Save messages as files: a PDF that looks like the message, or the message itself (.eml), which keeps everything and opens
+in any mail app. The files that came with it can go along."""
 import os
 import re
 import unicodedata
 from datetime import datetime
 
-from gi.repository import Adw, Gio, GLib, Gtk, Pango, PangoCairo
+from gi.repository import Adw, Gio, GLib, Gtk
 
-from . import mime
-from .ui_util import long_date
-
-LAST_FORMAT_KEY = "save_email_format"
-LAST_FOLDER_KEY = "save_email_folder"
+from . import files, mime
+from .bodyview import save_pdf
+from .setrows import Part
+from .widgets import ask, icon
 
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
@@ -36,264 +35,153 @@ def file_name(pm, ext):
     return f"{text or 'Email'}.{ext}"
 
 
-def unique_path(folder, name):
-    base, ext = os.path.splitext(name)
-    path, n = os.path.join(folder, name), 2
-    while os.path.exists(path):
-        path = os.path.join(folder, f"{base} ({n}){ext}")
-        n += 1
-    return path
-
-
-def write_eml(path, raw):
-    with open(path, "wb") as f:
-        f.write(raw)
-
-
-def _esc(s):
-    return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _markup(pm):
-    """The page as Pango markup: a clear header block, then the message text."""
-    rows = [("From", mime.fmt_addresses(pm.from_) or pm.from_name),
-            ("To", mime.fmt_addresses(pm.to)),
-            ("Cc", mime.fmt_addresses(pm.cc)),
-            ("Date", long_date(pm.date))]
-    head = [f"<span size='x-large' weight='bold'>{_esc(pm.subject)}</span>", ""]
-    head += [f"<span foreground='#5e5c64'>{k}:</span>  {_esc(v)}" for k, v in rows if v]
-    atts = pm.visible_attachments
-    if atts:
-        names = ", ".join(f"{a.filename} ({mime.human_size(a.size)})" for a in atts)
-        head.append(f"<span foreground='#5e5c64'>Attachments:</span>  {_esc(names)}")
-    body = (pm.plain_text() or "").replace("\r\n", "\n")
-    body = re.sub(r"[ \t]+\n", "\n", body)
-    body = re.sub(r"\n{3,}", "\n\n", body).strip() or "(This message has no text.)"
-    return "\n".join(head) + "\n\n" + _esc(body)
-
-
-def write_pdf(path, pm):
-    """Lay the message out on A4 pages and write it as a PDF, with no dialog. The text stays real text,
-    so it can be searched, copied and read by Claude. Works the same on Linux and Windows."""
-    op = Gtk.PrintOperation()
-    op.set_job_name(pm.subject or "Email")
-    op.set_unit(Gtk.Unit.POINTS)
-    setup = Gtk.PageSetup()
-    setup.set_paper_size(Gtk.PaperSize.new(Gtk.PAPER_NAME_A4))
-    for side in ("top", "bottom", "left", "right"):
-        getattr(setup, f"set_{side}_margin")(42, Gtk.Unit.POINTS)
-    op.set_default_page_setup(setup)
-    op.set_export_filename(path)
-    state = {}
-    footer_h = 18.0
-
-    def begin(op_, ctx):
-        lay = ctx.create_pango_layout()
-        lay.set_width(int(ctx.get_width() * Pango.SCALE))
-        lay.set_wrap(Pango.WrapMode.WORD_CHAR)
-        lay.set_font_description(Pango.FontDescription.from_string("Segoe UI, Cantarell, DejaVu Sans, sans-serif 10.5"))
-        lay.set_markup(_markup(pm), -1)
-        height = ctx.get_height() - footer_h
-        pages, page_start, y0 = [], 0, 0.0
-        it = lay.get_iter()
-        while True:
-            rect = it.get_line_extents()[1]
-            top = rect.y / Pango.SCALE
-            bottom = (rect.y + rect.height) / Pango.SCALE
-            if bottom - y0 > height and it.get_index() != page_start:
-                pages.append((page_start, y0))
-                page_start, y0 = it.get_index(), top
-            if not it.next_line():
-                break
-        pages.append((page_start, y0))
-        # where the header block ends, for the line under it
-        head_lines = pm and _markup(pm).split("\n\n", 1)[0].count("\n") + 1
-        it = lay.get_iter()
-        for _ in range(head_lines):
-            if not it.next_line():
-                break
-        state.update(layout=lay, pages=pages, rule_y=it.get_line_extents()[1].y / Pango.SCALE - 6)
-        op_.set_n_pages(len(pages))
-
-    def draw(op_, ctx, n):
-        lay = state["layout"]
-        _start, y0 = state["pages"][n]
-        end_y = state["pages"][n + 1][1] if n + 1 < len(state["pages"]) else None
-        cr = ctx.get_cairo_context()
-        w, h = ctx.get_width(), ctx.get_height()
-        if n == 0:                                   # a thin line between the header and the message
-            cr.set_source_rgb(0.75, 0.75, 0.78)
-            cr.set_line_width(0.8)
-            cr.move_to(0, state["rule_y"])
-            cr.line_to(w, state["rule_y"])
-            cr.stroke()
-        cr.set_source_rgb(0.1, 0.1, 0.12)
-        cr.save()
-        cr.rectangle(0, 0, w, h - footer_h)
-        cr.clip()
-        it = lay.get_iter()
-        while True:
-            line = it.get_line_readonly()
-            rect = it.get_line_extents()[1]
-            top = rect.y / Pango.SCALE
-            if top >= y0 and (end_y is None or top < end_y):
-                cr.move_to(rect.x / Pango.SCALE, it.get_baseline() / Pango.SCALE - y0)
-                PangoCairo.show_layout_line(cr, line)
-            if not it.next_line():
-                break
-        cr.restore()
-        foot = ctx.create_pango_layout()
-        foot.set_font_description(Pango.FontDescription.from_string("sans-serif 8"))
-        foot.set_width(int(w * Pango.SCALE))
-        foot.set_alignment(Pango.Alignment.RIGHT)
-        foot.set_text(f"Saved with DadsFam Mail  ·  page {n + 1} of {len(state['pages'])}", -1)
-        cr.set_source_rgb(0.55, 0.55, 0.58)
-        cr.move_to(0, h - footer_h + 6)
-        PangoCairo.show_layout(cr, foot)
-
-    op.connect("begin-print", begin)
-    op.connect("draw-page", draw)
-    res = op.run(Gtk.PrintOperationAction.EXPORT, None)
-    if res == Gtk.PrintOperationResult.ERROR or not os.path.exists(path):
-        raise OSError("The PDF couldn't be written")
-
-
-def save_one(path, raw, fmt):
-    if fmt == "pdf":
-        write_pdf(path, mime.ParsedMessage(raw))
-    else:
-        write_eml(path, raw)
-    os.chmod(path, 0o600) if os.name != "nt" else None
-
-
-def downloads_dir():
-    return GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~")
-
-
-def start_folder(app):
-    f = app.config.get(LAST_FOLDER_KEY)
-    return f if isinstance(f, str) and os.path.isdir(f) else downloads_dir()
-
-
-def _where(folder):
-    d = downloads_dir()
-    return "Downloads" if os.path.abspath(folder) == os.path.abspath(d) else os.path.basename(folder) or folder
-
-
 class Saver:
-    """Asks PDF or email file, then where, then saves. `keys` are (account, folder, uid);
-    `first_raw` is the open message's bytes, so a single save needs no download."""
+    """Asks what kind of file, then where, then saves. first_raw: the open message, so that one needs no fetching."""
 
     def __init__(self, win, keys, first_raw=None):
         self.win, self.app = win, win.app
         self.keys = list(dict.fromkeys(keys))
         self.first_raw = first_raw
+        self.fmt, self.with_files = "pdf", False
+        self.saved, self.failed, self.stop = [], [], False
 
     def run(self):
         if not self.keys:
             return
-        n = len(self.keys)
-        dlg = Adw.AlertDialog(
-            heading="Save this email" if n == 1 else f"Save {n} emails",
-            body="PDF is best for reading, printing or uploading to Claude.\n"
-                 "An email file (.eml) keeps everything, attachments included, and opens in any mail app.")
-        dlg.add_response("cancel", "Cancel")
-        dlg.add_response("eml", "Email file (.eml)")
-        dlg.add_response("pdf", "PDF")
-        last = self.app.config.get(LAST_FORMAT_KEY)
-        dlg.set_response_appearance("eml" if last == "eml" else "pdf", Adw.ResponseAppearance.SUGGESTED)
-        dlg.set_default_response("eml" if last == "eml" else "pdf")
-        dlg.set_close_response("cancel")
-        dlg.connect("response", lambda d, r: r in ("pdf", "eml") and self._chosen(r))
-        dlg.present(self.win)
-        self.dialog = dlg
+        cfg, n = self.app.config, len(self.keys)
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        rows.add_css_class("boxed-list")
+        first, picks = None, {}
+        last = cfg.get("save_email_format") or "pdf"
+        for key, title, words, picture in (("pdf", "PDF", "Looks like the message. Best to read, print or send on.", "pdf"),
+                                           ("eml", "Email file (.eml)", "Keeps everything and opens in any mail app.", "mail")):
+            c = Gtk.CheckButton(group=first, active=key == last, valign=Gtk.Align.CENTER)
+            first = first or c
+            picks[key] = c
+            r = Part.dress(Adw.ActionRow(), title, words)
+            r.add_prefix(icon(picture, 20))
+            r.add_prefix(c)
+            r.set_activatable_widget(c)
+            rows.append(r)
+        pm = mime.ParsedMessage(self.first_raw) if self.first_raw and n == 1 else None
+        with_it = len(pm.visible_attachments) if pm else None
+        extra = None
+        if with_it != 0:
+            extra = Part.dress(Adw.SwitchRow(), "Save the files that came with it too" if n == 1 else "Save the files that came with them too",
+                               ", ".join(a.filename for a in pm.visible_attachments[:3]) + (f" and {with_it - 3} more" if with_it > 3 else "") if with_it else "")
+            extra.set_active(bool(cfg.get("save_with_files")))
+            rows.append(extra)
 
-    def _chosen(self, fmt):
-        self.fmt = fmt
-        self.app.config.set(LAST_FORMAT_KEY, fmt)
-        folder = Gio.File.new_for_path(start_folder(self.app))
-        if len(self.keys) == 1:
-            name = "email." + fmt
-            if self.first_raw:
-                try:
-                    name = file_name(mime.ParsedMessage(self.first_raw), fmt)
-                except Exception:
-                    pass
-            fd = Gtk.FileDialog(title="Save email", initial_name=name, initial_folder=folder)
-            fd.save(self.win, None, self._got_file)
+        def go(_r):
+            self.fmt = next(k for k, c in picks.items() if c.get_active())
+            self.with_files = bool(extra is not None and extra.get_active())
+            cfg.set("save_email_format", self.fmt)
+            if extra is not None:
+                cfg.set("save_with_files", self.with_files)
+            self._where(pm)
+        ask(self.win, "Save this message" if n == 1 else f"Save {n} messages", "", [("no", "Cancel", ""), ("go", "Save…", "go")], go, start="go",
+            extra=rows)
+
+    def _where(self, pm):
+        folder = Gio.File.new_for_path(files.last_folder(self.app))
+        if len(self.keys) == 1 and not self.with_files:
+            d = Gtk.FileDialog(title="Save the message", initial_name=file_name(pm, self.fmt) if pm else f"Message.{self.fmt}", initial_folder=folder)
+            d.save(self.win, None, self._got_file)
         else:
-            fd = Gtk.FileDialog(title=f"Choose a folder for the {len(self.keys)} emails", initial_folder=folder)
-            fd.select_folder(self.win, None, self._got_folder)
+            d = Gtk.FileDialog(title="Where must it go?" if len(self.keys) == 1 else f"Where must the {len(self.keys)} messages go?", accept_label="Save here",
+                               initial_folder=folder)
+            d.select_folder(self.win, None, self._got_folder)
 
-    def _got_file(self, fd, res):
+    def _got_file(self, d, res):
         try:
-            f = fd.save_finish(res)
+            f = d.save_finish(res)
         except GLib.Error:
             return
         if f and f.get_path():
             path = f.get_path()
-            if not path.lower().endswith("." + self.fmt):
-                path += "." + self.fmt
-            self.save_to([path])
+            self.save_to(path if path.lower().endswith("." + self.fmt) else f"{path}.{self.fmt}")
 
-    def _got_folder(self, fd, res):
+    def _got_folder(self, d, res):
         try:
-            f = fd.select_folder_finish(res)
+            f = d.select_folder_finish(res)
         except GLib.Error:
             return
         if f and f.get_path():
-            self.save_to(None, folder=f.get_path())
+            self.save_to(folder=f.get_path())
 
-    def save_to(self, paths=None, folder=None):
-        """Fetch each message (the open one is already here) and write it. Used by the dialogs and the tests."""
-        folder = folder or os.path.dirname(paths[0])
-        self.app.config.set(LAST_FOLDER_KEY, folder)
-        self.app.config.set(LAST_FORMAT_KEY, self.fmt)
-        todo = list(self.keys)
-        done, failed = [], []
+    # ------------------------------------------------------------ one after the other
+    def save_to(self, path=None, folder=None):
+        self.folder = folder or os.path.dirname(path)
+        self.path = path
+        self.app.config.set("save_email_folder", self.folder)
+        self.todo = list(self.keys)
+        self.toast = None
+        if len(self.keys) > 3:
+            def stop():
+                self.stop = True
+            self.toast = self.win.toast("Saving…", "Stop", stop, timeout=0)
+        self._next()
 
-        def next_one():
-            if not todo:
-                finish()
-                return
-            key = todo.pop(0)
-            if key == self.keys[0] and self.first_raw:
-                write(key, self.first_raw, None)
+    def _next(self):
+        if self.toast is not None and not self.stop:
+            self.toast.set_title(f"Saving {len(self.saved) + len(self.failed) + 1} of {len(self.keys)}…")
+        if not self.todo or self.stop:
+            self._finish()
+            return
+        key = self.todo.pop(0)
+        if key == self.keys[0] and self.first_raw:
+            self._write(key, self.first_raw, None)
+        else:
+            self.app.service.raw_message(*key, lambda raw, err: self._write(key, raw, err))
+
+    def _write(self, key, raw, err):
+        def done(problem=None, path=None):
+            if problem:
+                self.failed.append((key, str(problem)))
             else:
-                self.app.service.fetch_body(*key, lambda raw, err, k=key: write(k, raw, err))
-
-        def write(key, raw, err):
-            try:
-                if err or not raw:
-                    raise OSError(str(err or "couldn't be downloaded"))
-                if paths:
-                    path = paths[0]
-                else:
-                    path = unique_path(folder, file_name(mime.ParsedMessage(raw), self.fmt))
-                save_one(path, raw, self.fmt)
-                done.append(path)
-            except Exception as e:
-                failed.append((key, str(e)))
-            GLib.idle_add(lambda: (next_one(), False)[1])
-
-        def finish():
-            self.saved, self.failed = done, failed
-            if not done:
-                self.win.toast("Nothing was saved: " + (failed[0][1] if failed else "no emails"))
-                return
-            what = os.path.basename(done[0]) if len(done) == 1 else f"{len(done)} emails"
-            msg = f"Saved {what} to {_where(folder)}"
-            if failed:
-                msg += f" ({len(failed)} couldn't be saved)"
-            t = Adw.Toast(title=GLib.markup_escape_text(msg), button_label="Show", timeout=6)
-            t.connect("button-clicked", lambda *_: self._show(done[0], folder))
-            self.win.toasts.add_toast(t)
-
-        next_one()
-
-    def _show(self, path, folder):
+                self.saved.append(path)
+            GLib.idle_add(lambda: (self._next(), False)[1])
+        if err or not raw:
+            done(err or "It couldn't be fetched")
+            return
         try:
-            Gtk.FileLauncher.new(Gio.File.new_for_path(path)).open_containing_folder(self.win, None, None, None)
-        except Exception:
-            from .ui_util import open_path
-            open_path(folder, self.win)
+            pm = mime.ParsedMessage(raw)
+            path = self.path or files.free_path(self.folder, file_name(pm, self.fmt))
+            if self.with_files:
+                for a in pm.visible_attachments:
+                    files._write(files.free_path(self.folder, mime.safe_name(a.filename)), a.data)
+            if self.fmt == "eml":
+                with open(path, "wb") as f:
+                    f.write(raw)
+                self._own(path)
+                done(path=path)
+            else:
+                self.job = save_pdf(path, pm, lambda problem: (self._own(path), done(problem, path)), self._far_pictures(key, pm))
+        except OSError as e:
+            print("save message:", e)
+            done("there's no room, or that folder can't be written to")
+
+    def _far_pictures(self, key, pm):
+        """Pictures from the internet only where you already see them."""
+        cfg, reader = self.app.config, getattr(self.win, "reader", None)
+        if reader is not None and reader.key == key and reader.body.allow_remote:
+            return True
+        return cfg.get("remote_images") == "always" or (pm.from_addr or "").lower() in (cfg.get("trusted_senders") or [])
+
+    @staticmethod
+    def _own(path):
+        if os.name != "nt" and os.path.exists(path):
+            os.chmod(path, 0o600)
+
+    def _finish(self):
+        if self.toast is not None:
+            self.toast.dismiss()
+        n, bad = len(self.saved), len(self.failed)
+        if not n:
+            if bad:
+                self.win.toast(f"Nothing was saved: {self.failed[0][1]}", timeout=8)
+            return
+        words = f"Saved {os.path.basename(self.saved[0]) if n == 1 else f'{n} messages'} to {files.place(self.folder)}"
+        if bad:
+            words += f". {bad} couldn't be saved."
+        self.win.toast(words, "Show", lambda: files.show_in_folder(self.win, self.saved[0]), timeout=7)

@@ -50,7 +50,7 @@ for n in os.listdir(sp_src):
             shutil.copy2(s, d)
 
 # 2. GTK and friends
-bin_keep_exe = {"gdbus.exe", "gspawn-win64-helper.exe", "gspawn-win64-helper-console.exe"}
+bin_keep_exe = {"gspawn-win64-helper.exe", "gspawn-win64-helper-console.exe"}          # (no gdbus.exe: see launch.py)
 bin_drop = re.compile(r"^(tcl|tk|wish|tclsh|turbojpeg|api-ms-win-|ucrtbase)", re.I)
 (OUT / "Library/bin").mkdir(parents=True)
 for n in os.listdir(PREFIX / "Library/bin"):
@@ -65,9 +65,13 @@ copy("Library/ssl/cacert.pem")
 copy("Library/share/glib-2.0/schemas")
 copy("Library/share/gtk-4.0", ignore=shutil.ignore_patterns("*.rng"))
 copy("Library/share/icons/hicolor")
+if (PREFIX / "share/zoneinfo").exists():          # the world's time zones, for invitations from other countries
+    copy("share/zoneinfo", "Library/share/zoneinfo")
 copy("share/icons/Adwaita", "Library/share/icons/Adwaita")
 copy("Library/share/licenses") if (PREFIX / "Library/share/licenses").exists() else None
 copy("share/licenses", "licenses") if (PREFIX / "share/licenses").exists() else None
+(OUT / "licenses").mkdir(exist_ok=True)
+(OUT / "licenses/PARTS.txt").write_bytes((Path(__file__).parent / "parts.txt").read_text(encoding="utf-8").replace("\n", "\r\n").encode())
 # English only: drop translations except the ones GTK/libadwaita ship for Afrikaans and English
 loc = PREFIX / "Library/share/locale"
 for lang in ("af", "en_GB"):

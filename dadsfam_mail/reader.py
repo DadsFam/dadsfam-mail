@@ -1,592 +1,674 @@
-"""Right column: one message, shown safely."""
-import os
-import tempfile
+"""Reading a message: the big buttons, the rest of the conversation, who it's from, its files and its text."""
+import json
+from datetime import datetime
 
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import GLib, Gtk
 
-from . import mime
-from .paths import CACHE_DIR
-from .ui_util import label, long_date, open_path, open_uri
-from .widgets import WrapBox
+from . import files, invites, mime
+from .bodyview import HAVE_WEBKIT, BodyView
+from .folders import FolderPicker
+from .logo import AnimatedLogo
+from .times import DAYS, sections as time_sections, when_words
+from .ui_util import long_date
+from .widgets import (Avatar, Item, Note, Page, ToolRow, WrapBox, box, empty, icon, line, menu_button, picture_button,
+                      restyle, roomy, slide, spinner, text, tool)
 
-try:
-    import gi
-    gi.require_version("WebKit", "6.0")
-    from gi.repository import WebKit
-    HAVE_WEBKIT = True
-except (ValueError, ImportError):
-    WebKit = None
-    HAVE_WEBKIT = False
+SHOW_FOLDS = 2          # this many messages of the conversation on each side; the rest behind a button
+
+
+def message_when(ts):
+    """14:32 · Yesterday, 14:32 · Tue 15 Dec, 14:32 · 3 Jan 2025, 14:32"""
+    t, now = datetime.fromtimestamp(ts or 0), datetime.now()
+    days = (now.date() - t.date()).days
+    clock = t.strftime("%H:%M")
+    if days == 0:
+        return f"Today, {clock}"
+    if days == 1:
+        return f"Yesterday, {clock}"
+    if t.year == now.year:
+        return f"{DAYS[t.weekday()][:3]} {t.day} {t.strftime('%b')}, {clock}"
+    return f"{t.day} {t.strftime('%b %Y')}, {clock}"
+
+
+def to_words(people, mine):
+    """To you, Thandi and 2 others"""
+    if not people:
+        return "Sent without naming anybody"
+    others = [p for p in people if p[1].lower() not in mine]
+    you = [("you", "you")] if len(others) < len(people) else []
+    return "To " + mime.names_of(you + others, 2)
+
+
+def tile_button(picture, words, run, danger=False):
+    """A big button for a page with few things on it."""
+    b = Gtk.Button()
+    b.add_css_class("tile-button")
+    if danger:
+        b.add_css_class("danger")
+    b.set_child(box(icon(picture, 24), text(words, "strong", xalign=0.5), vertical=True, gap=7, halign=Gtk.Align.CENTER))
+    b.connect("clicked", lambda *_: run())
+    return b
+
+
+class Fold(Gtk.Button):
+    """Another message of the conversation, folded to one line."""
+
+    def __init__(self, row, open_it):
+        super().__init__(tooltip_text="Show this message")
+        self.add_css_class("fold")
+        dot = box(css="new-dot", valign=Gtk.Align.CENTER)
+        if not row["seen"]:
+            dot.add_css_class("on")
+        who = text(row["from_name"] or row["from_addr"] or "Unknown sender", "who", cut=True)
+        who.set_max_width_chars(22)
+        inner = box(dot, Avatar(28, row["from_name"], row["from_addr"]), who,
+                    text(" ".join((row["snippet"] or row["subject"] or "").split()), ("dim", "small"), cut=True, expand=True), gap=9)
+        if row["attach"]:
+            inner.append(icon("paperclip", 14, "dim"))
+        inner.append(text(message_when(row["date"]), ("dim", "small")))
+        self.set_child(inner)
+        self.connect("clicked", lambda *_: open_it((row["account"], row["folder"], row["uid"])))
+
+
+class Folds(Gtk.Box):
+    """The messages above or below the open one."""
+
+    def __init__(self, older, open_it):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.older, self._open = older, open_it
+        self.list = box(vertical=True, css="folds")
+        self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                         max_content_height=190)
+        self.scroll.set_child(self.list)
+        self.append(self.scroll)
+        self.set_visible(False)
+
+    def show_rows(self, rows, every=False):
+        empty(self.list)
+        self.set_visible(bool(rows))
+        if not rows:
+            return
+        near = rows if every or len(rows) <= SHOW_FOLDS + 1 else (rows[-SHOW_FOLDS:] if self.older else rows[:SHOW_FOLDS])
+        hidden = len(rows) - len(near)
+        more = None
+        if hidden:
+            new = sum(1 for r in rows if r not in near and not r["seen"])
+            more = Gtk.Button(halign=Gtk.Align.START)
+            more.add_css_class("fold-more")
+            words = f"{hidden} {'earlier' if self.older else 'later'} messages" + (f", {new} unread" if new else "")
+            more.set_child(box(icon("layers", 16), text(words), gap=9))
+            more.connect("clicked", lambda *_: self.show_rows(rows, every=True))
+        if more and self.older:
+            self.list.append(more)
+        for r in near:
+            self.list.append(Fold(r, self._open))
+        if more and not self.older:
+            self.list.append(more)
+        if self.older:
+            GLib.idle_add(self._to_end)
+
+    def _to_end(self):
+        adj = self.scroll.get_vadjustment()
+        adj.set_value(adj.get_upper())
+        return False
 
 
 class Reader(Gtk.Box):
-    __gsignals__ = {
-        "mailto": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
-        "remote-allowed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
-        "open-other": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
-        "bulk": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
-        "spam-action": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
-    }
+    """owner: the window this is in. It does what the buttons say (see doing.py)."""
 
-    def __init__(self, app):
+    def __init__(self, app, owner, own_window=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.app = app
-        self.pm = None
-        self._link_words = {}
-        self.key = None
-        self.raw = None
-        self.allow_remote = False
-        self.thread_rows = []
-        self._show_all_cards = False
-        self.reopen = None          # set by a pop-out window; else the main window reopens
+        self.app, self.owner, self.own_window = app, owner, own_window
+        self.key = self.pm = self.row = None
+        self.rows = []                  # the whole conversation, oldest first
+        self._wait = 0
+        self._invite = None
+        self._no_pictures_note = set()
 
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        self.bar = self._toolbar()
+        self.append(self.bar)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120, vexpand=True, vhomogeneous=False)
         self.append(self.stack)
+        self.logo = AnimatedLogo(size=92, glow=True)
+        self.nothing = Page(title="Nothing open", words="Pick a message on the left to read it here.", top=self.logo)
+        self.stack.add_named(roomy(self.nothing), "empty")
+        self.stack.add_named(roomy(self._several_page()), "several")
+        self.stack.add_named(self._message_page(), "message")
+        self.clear()
+        GLib.timeout_add(1200, self.body.warm_up)
 
-        from .logo import AnimatedLogo
-        empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER,
-                        halign=Gtk.Align.CENTER, margin_start=24, margin_end=24)
-        empty.add_css_class("empty-reader")
-        empty.append(AnimatedLogo(size=104, margin_bottom=14))
-        for text, css in (("No message open", ("title-1",)),
-                          ("Pick a message on the left to read it here.", ("dim-label", "empty-hint"))):
-            lab = label(text, css=css, xalign=0.5, wrap=True)
-            lab.set_justify(Gtk.Justification.CENTER)
-            empty.append(lab)
-        self.stack.add_named(empty, "empty")
+    # ------------------------------------------------------------ the big buttons
+    def _toolbar(self):
+        o, bar = self.owner, ToolRow()
 
-        loading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER,
-                          halign=Gtk.Align.CENTER, spacing=12)
-        sp = Gtk.Spinner(width_request=32, height_request=32)
-        sp.start()
-        loading.append(sp)
-        loading.append(label("Opening…", css=("dim-label",), xalign=0.5))
-        self.stack.add_named(loading, "loading")
+        def add(picture, words, tip, name, rank, css=("flat",), menu=None):
+            b = tool(picture, words, tip, lambda: o.do(name), css, stacked=True)
+            bar.add(b, rank, lambda: Item(b.face.words.get_label(), b.picture, lambda: o.do(b.what), enabled=b.get_sensitive(),
+                                          danger="danger" in css, more=menu))
+            b.what, b.picture = name, picture
+            return b
+        self.b_back = bar.add(tool("back", "Back", "Back to the list (Alt+Left)", None, stacked=True))      # (the window decides)
+        self.b_back.set_visible(False)
+        self.b_draft = add("pencil", "Keep writing", "Open this draft to finish it", "draft", 0, ("solid",))
+        self.b_reply = add("reply", "Reply", "Answer the sender (Ctrl+R)", "reply", 0)
+        self.b_all = add("reply-all", "Reply all", "Answer everybody (Ctrl+Shift+R)", "reply_all", 6)
+        self.b_forward = add("pass-on", "Forward", "Send it on to somebody else (Ctrl+L)", "forward", 3)
+        bar.add(line())
+        self.b_archive = add("archive", "Archive", "Put it away in the Archive (A)", "archive", 2)
+        self.b_delete = add("trash", "Delete", "Move it to Trash (Delete)", "delete", 0, ("flat", "danger"))
+        self.b_junk = add("block", "Junk", "It's junk or a scam: move it to Junk and learn from it (!)", "junk", 5)
+        self.b_move = menu_button("folder-move", "Move", "Move it to another folder", self._move_menu, stacked=True)
+        bar.add(self.b_move, 4, lambda: Item("Move to a folder", "folder-move", more=lambda: self._move_menu(),
+                                             enabled=self.b_move.get_sensitive()))
+        bar.add(line())
+        self.b_unread = add("mail", "Unread", "Mark it as unread (U)", "unread", 7)
+        self.b_star = add("star", "Star", "Star it, so it's easy to find (S)", "star", 9)
+        self.b_later = menu_button("alarm", "Later", "Put it away now and bring it back when you choose", self._later_menu, stacked=True)
+        bar.add(self.b_later, 8, lambda: Item("Remind me later", "alarm", more=self._later_menu))
+        self.b_more = menu_button("menu", "More", "More you can do with it", self._more_menu, stacked=True)
+        bar.add(self.b_more)
+        return bar
 
-        self.error_page = Adw.StatusPage(icon_name="dialog-warning-symbolic", title="Couldn't open this message")
-        retry = Gtk.Button(label="Try again", halign=Gtk.Align.CENTER)
-        retry.add_css_class("pill")
-        retry.connect("clicked", lambda *_: self.reload())
-        self.error_page.set_child(retry)
-        self.stack.add_named(self.error_page, "error")
-        self.stack.add_named(self._build_bulk_page(), "bulk")
+    def _account(self):
+        return self.key[0] if self.key else None
 
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.stack.add_named(page, "message")
+    def _move_menu(self):
+        keys = self.owner.keys_now()
+        if not keys:
+            return []
+        aid, paths = keys[0][0], {k[1] for k in keys}
 
-        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=18, margin_end=18,
-                       margin_top=14, margin_bottom=8)
-        self.subject = label("", css=("reader-subject",), wrap=True, selectable=True)
-        head.append(self.subject)
-        self.cards_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                               propagate_natural_height=True, max_content_height=230)
-        self.cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.cards_scroll.set_child(self.cards)
-        self.cards_scroll.set_visible(False)
-        head.append(self.cards_scroll)
-        who = Gtk.Box(spacing=12)
-        self.avatar = Adw.Avatar(size=44, show_initials=True)
-        who.append(self.avatar)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
-        self.from_label = label("", css=("heading",), ellipsize=True, selectable=True)
-        namerow = Gtk.Box(spacing=8)
-        namerow.append(self.from_label)
-        # did the sender's own mail server prove the mail is really from them? (SPF / DKIM / DMARC)
-        self.sender_badge = label("", css=("sender-badge",))
-        self.sender_badge.set_valign(Gtk.Align.CENTER)
-        self.sender_badge.set_visible(False)
-        namerow.append(self.sender_badge)
-        col.append(namerow)
-        self.to_label = label("", css=("dim-label", "caption"), wrap=True, selectable=True)
-        col.append(self.to_label)
-        who.append(col)
-        self.date_label = label("", css=("dim-label", "caption"), xalign=1)
-        self.date_label.set_valign(Gtk.Align.START)
-        who.append(self.date_label)
-        head.append(who)
+        def new():
+            self.owner.make_folder(aid, then=lambda path: self.owner.do("move", path, keys=keys))
+        return FolderPicker(self.app.store, aid, lambda path: self.owner.do("move", path, keys=keys),
+                            exclude=paths if len(paths) == 1 else (), new=new)
+
+    def _later_menu(self):
+        keys = self.owner.keys_now()
+        return [["Bring it back to me"]] + time_sections(lambda t: self.owner.do("later", t, keys=keys), self.owner,
+                                                         "Remind me", "Remind me then") if keys else []
+
+    def _more_menu(self):
+        o, pm = self.owner, self.pm
+        have = pm is not None
+        first = self.bar.moved()
+        mine = have and (o.special(self.key) == "sent" or (pm.from_addr or "").lower() in o.app.config.my_addresses())
+        second = [Item("Use it again", "copy", lambda: o.do("again"), under="A new message with the same words and files") if mine else None,
+                  None if self.own_window else Item("Open in its own window", "split", lambda: o.do("own_window")),
+                  Item("Find words in it", "page-search", lambda: self.find(), keys="Ctrl+Shift+F" if not self.own_window else "Ctrl+F",
+                       enabled=have),
+                  Item("Print…", "print", lambda: o.do("print"), keys="Ctrl+P", enabled=have),
+                  Item("Save as a file…", "save", lambda: o.do("save"), keys="Ctrl+S")]
+        if not HAVE_WEBKIT and have and pm.html:
+            second.insert(2, Item("Open in your web browser", "globe", lambda: o.do("browser")))
+        who = pm.from_name if have else "this sender"
+        third = [Item("Make a rule for mail like this…", "filter", lambda: o.do("rule"), enabled=have),
+                 Item("Find all mail from them", "search", lambda: o.do("from_them"), enabled=have) if not self.own_window else None,
+                 Item("Block this sender…", "person-off", lambda: o.do("block"), danger=True, enabled=have, under=who if have else "")]
+        fourth = [Item("Show the raw message", "code", lambda: o.do("source"), enabled=have)]
+        return [first, second, third, fourth]
+
+    # ------------------------------------------------------------ several picked
+    def _several_page(self):
+        o = self.owner
+        self.several = Page("check-double", "", "What would you like to do with them?", css=())
+        tiles = WrapBox(gap=10, row_gap=10, centre=True, halign=Gtk.Align.CENTER, margin_top=14)
+        self.tiles = {}
+        for name, picture, words, danger in (("archive", "archive", "Archive", False), ("delete", "trash", "Delete", True),
+                                             ("junk", "block", "Junk", True), ("read", "mail-open", "Mark as read", False),
+                                             ("unread", "mail", "Mark as unread", False), ("star", "star", "Star", False),
+                                             ("save", "save", "Save as files", False)):
+            self.tiles[name] = tile_button(picture, words, lambda n=name: o.do(n), danger)
+            tiles.append(self.tiles[name])
+        mv = Gtk.MenuButton()
+        mv.add_css_class("tile-menu")
+        mv.set_child(box(icon("folder-move", 24), text("Move", "strong", xalign=0.5), vertical=True, gap=7, halign=Gtk.Align.CENTER))
+
+        def fill(b):
+            from .widgets import Menu
+            b.set_popover(Menu(self._move_menu()))
+        mv.set_create_popup_func(fill)
+        self.tiles["move"] = mv
+        tiles.append(mv)
+        self.several.insert_child_after(tiles, self.several.words)
+        self.several.say("", self.several.words.get_label(),
+                         buttons=[tool("close", "Stop picking", "Escape", lambda: o.stop_picking(), css=("flat",))])
+        return self.several
+
+    def show_several(self, n_rows, keys):
+        self._stop_wait()
+        self.key = self.pm = self.row = None
+        self.body.clear()
+        self.bar.set_visible(False)
+        n = len(keys)
+        what = f"{n_rows} conversation{'s' if n_rows != 1 else ''}" if n != n_rows else f"{n} message{'s' if n != 1 else ''}"
+        self.several.say(f"{what} picked" if n_rows else "Pick the messages you want",
+                         ("What would you like to do with them?" if n == n_rows else f"{n} messages in all. What would you like to do?")
+                         if n_rows else "Click the round boxes in the list. Or press Ctrl+A for all of them.")
+        in_junk = bool(keys) and all(self.owner.special(k) == "junk" for k in keys)
+        for name, w in self.tiles.items():
+            w.set_sensitive(bool(keys))
+        self.tiles["move"].set_visible(len({k[0] for k in keys}) <= 1)
+        self.tiles["junk"].set_visible(not in_junk)
+        self.stack.set_visible_child_name("several")
+
+    # ------------------------------------------------------------ the page with a message
+    def _message_page(self):
+        page = box(vertical=True)
+        self.subject = text(css="subject", wrap=True, select=True, expand=True)
+        self.subject.set_lines(3)
+        self.subject.set_ellipsize(3)
+        self.count = text(css="badge")
+        self.count.set_valign(Gtk.Align.CENTER)
+        top = box(self.subject, self.count, gap=10, margin_start=20, margin_end=20, margin_top=10, margin_bottom=4)
+        page.append(top)
+        self.above = Folds(True, self._open_other)
+        page.append(self.above)
+
+        self.avatar = Avatar(44)
+        self.from_name = text(css="from-name", cut=True, select=True)
+        self.badge = box(gap=4, css="badge", valign=Gtk.Align.CENTER)
+        self.badge.picture = icon("shield-check", 13)
+        self.badge.words = text()
+        self.badge.append(self.badge.picture)
+        self.badge.append(self.badge.words)
+        self.to_button = Gtk.Button(tooltip_text="Show all names, addresses and the exact time", halign=Gtk.Align.START)
+        self.to_button.add_css_class("to-line")
+        self.to_button.add_css_class("link-like")
+        self.to_button.add_css_class("quiet-link")
+        self.to_text = text(cut=True)
+        self.to_arrow = icon("chevron-down", 12)
+        self.to_button.set_child(box(self.to_text, self.to_arrow, gap=5))
+        self.to_button.connect("clicked", lambda *_: self._toggle_details())
+        self.stop_button = tool("bell-off", "Unsubscribe", "Ask them to stop sending you this", lambda: self.owner.do("unsubscribe"),
+                                css=("link-like",), size=14)
+        self.stop_button.set_valign(Gtk.Align.CENTER)
+        self.when = text(css=("dim", "small"), xalign=1)
+        self.when.set_valign(Gtk.Align.CENTER)
+        self.when.set_hexpand(True)
+        head = box(self.avatar,
+                   box(box(self.from_name, self.badge, self.when, gap=9),
+                       box(self.to_button, self.stop_button, gap=6), vertical=True, gap=1, hexpand=True,
+                       valign=Gtk.Align.CENTER), gap=12, css="msg-head")
         page.append(head)
+        self.details = Gtk.Grid(column_spacing=14, row_spacing=3, margin_start=76, margin_end=20, margin_bottom=10)
+        self.details_slide = slide(self.details)
+        page.append(self.details_slide)
 
-        # spam / scam warning
-        self.spam_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
-        warn = Gtk.Box(spacing=12, margin_start=12, margin_end=12, margin_bottom=8)
-        warn.add_css_class("spam-warning")
-        self.spam_icon = Gtk.Image(icon_name="dialog-warning-symbolic", pixel_size=28, valign=Gtk.Align.START)
-        warn.append(self.spam_icon)
-        wcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
-        self.spam_title = label("", css=("heading",), wrap=True)
-        wcol.append(self.spam_title)
-        self.spam_why = label("", wrap=True)
-        wcol.append(self.spam_why)
-        btns = WrapBox(spacing=8, row_spacing=6, margin_top=6)   # wraps in a narrow reading pane
-        self.spam_junk_btn = Gtk.Button()
-        self.spam_junk_btn.set_child(Adw.ButtonContent(icon_name="dfm-spam-symbolic", label="Move to Junk"))
-        self.spam_junk_btn.add_css_class("destructive-action")
-        self.spam_junk_btn.connect("clicked", lambda *_: self.emit("spam-action", "junk"))
-        btns.append(self.spam_junk_btn)
-        safe = Gtk.Button()
-        safe.set_child(Adw.ButtonContent(icon_name="emblem-ok-symbolic", label="It's fine, not junk"))
-        safe.connect("clicked", lambda *_: self.emit("spam-action", "safe"))
-        btns.append(safe)
-        wcol.append(btns)
-        warn.append(wcol)
-        self.spam_rev.set_child(warn)
-        page.append(self.spam_rev)
+        self.notes = box(vertical=True, gap=8, margin_start=16, margin_end=16, margin_bottom=8)
+        page.append(self.notes)
+        self.files = WrapBox(gap=8, row_gap=8, margin_start=16, margin_end=16, margin_bottom=10)
+        self.files_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                               max_content_height=136)
+        self.files_scroll.set_child(self.files)
+        page.append(self.files_scroll)
+        page.append(self._find_bar())
 
-        self.banner = Adw.Banner(title="Pictures from the internet are hidden to stop tracking.",
-                                 button_label="Show pictures")
-        self.banner.connect("button-clicked", self._show_remote)
-        page.append(self.banner)
-
-        self.attach_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6,
-                                      column_spacing=8, row_spacing=8, margin_start=18, margin_end=18,
-                                      margin_bottom=8)
-        page.append(self.attach_box)
-
-        self.body_frame = Gtk.Box(vexpand=True, margin_start=12, margin_end=12, margin_bottom=12)
-        self.body_frame.add_css_class("paper")
-        self.body_frame.set_overflow(Gtk.Overflow.HIDDEN)
-        page.append(self.body_frame)
-        if HAVE_WEBKIT:
-            self.web = WebKit.WebView(vexpand=True, hexpand=True)
-            s = self.web.get_settings()
-            s.set_enable_javascript(False)
-            s.set_enable_javascript_markup(False)
-            s.set_auto_load_images(True)
-            for name in ("set_enable_developer_extras", "set_enable_webaudio", "set_enable_webgl",
-                         "set_enable_media", "set_enable_page_cache", "set_enable_html5_database",
-                         "set_enable_html5_local_storage"):
-                fn = getattr(s, name, None)
-                if fn:
-                    fn(False)
-            if hasattr(s, "set_enable_back_forward_navigation_gestures"):
-                s.set_enable_back_forward_navigation_gestures(False)
-            self.web.connect("decide-policy", self._decide)
-            self.web.connect("context-menu", lambda *a: False)
-            self.body_frame.append(self.web)
-            # start the web engine early, so the first message opens without a pause
-            GLib.timeout_add(1200, self._warm_up)
-        else:
-            # no web engine (Windows): GTK's own text view shows the formatted mail
-            from .winsupport.htmlview import HtmlView
-            self.html_view = HtmlView()
-            self.html_view.connect("link", lambda _v, uri: self._link(uri))
-            self.body_frame.append(self.html_view)
-            self.browser_btn = Gtk.Button(halign=Gtk.Align.END, margin_end=12, margin_bottom=6,
-                                          tooltip_text="Some fancy newsletters look better in a web browser")
-            self.browser_btn.set_child(Adw.ButtonContent(icon_name="web-browser-symbolic",
-                                                         label="Open in your web browser"))
-            self.browser_btn.add_css_class("flat")
-            self.browser_btn.connect("clicked", lambda *_: self.open_in_browser())
-            page.insert_child_after(self.browser_btn, self.attach_box)
-        self.stack.set_visible_child_name("empty")
-
-    # several picked
-    def _build_bulk_page(self):
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
-                       spacing=18, margin_start=24, margin_end=24)
-        icon = Gtk.Image(icon_name="edit-select-all-symbolic", pixel_size=64)
-        icon.add_css_class("bulk-icon")
-        page.append(icon)
-        self.bulk_title = label("", css=("title-1",), xalign=0.5, wrap=True)
-        page.append(self.bulk_title)
-        page.append(label("Pick what to do with all of them.", css=("dim-label",), xalign=0.5))
-        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3, min_children_per_line=1,
-                           column_spacing=10, row_spacing=10, homogeneous=True)
-        self.bulk_buttons = {}
-        for act, icon_name, text in (("archive", "dfm-archive-symbolic", "Archive"),
-                                     ("delete", "user-trash-symbolic", "Delete"),
-                                     ("read", "mail-read-symbolic", "Mark read"),
-                                     ("unread", "mail-unread-symbolic", "Mark unread"),
-                                     ("star", "starred-symbolic", "Star"),
-                                     ("spam", "dfm-spam-symbolic", "Report spam"),
-                                     ("save", "document-save-symbolic", "Save as files")):
-            b = Gtk.Button()
-            b.set_child(Adw.ButtonContent(icon_name=icon_name, label=text))
-            b.add_css_class("bulk-button")
-            if act == "delete":
-                b.add_css_class("destructive-action")
-            b.connect("clicked", lambda _b, a=act: self.emit("bulk", a))
-            self.bulk_buttons[act] = b
-            grid.append(b)
-        page.append(grid)
-        row = WrapBox(spacing=10, row_spacing=8, halign=Gtk.Align.CENTER)
-        self.bulk_move = Gtk.MenuButton(label="Move to…")
-        self.bulk_move.add_css_class("pill")
-        row.append(self.bulk_move)
-        clear = Gtk.Button(label="Clear selection")
-        clear.add_css_class("pill")
-        clear.add_css_class("flat")
-        clear.connect("clicked", lambda *_: self.emit("bulk", "clear"))
-        row.append(clear)
-        page.append(row)
+        self.body = BodyView()
+        self.body.connect("link", lambda b, uri: self.owner.follow(uri, self.pm, b.link_words))
+        self.body.connect("found", self._found)
+        self.space = Gtk.Stack(vexpand=True, vhomogeneous=False, margin_start=8, margin_end=8, margin_bottom=8)
+        self.space.add_named(self.body, "body")
+        self.waiting = text("Getting the message…", "dim", xalign=0.5)
+        self.space.add_named(box(spinner(30), self.waiting, vertical=True, gap=12, valign=Gtk.Align.CENTER,
+                                 halign=Gtk.Align.CENTER), "wait")
+        self.trouble = Page("cloud-off", "", "", css="warn", size=80)
+        self.space.add_named(roomy(self.trouble), "error")
+        page.append(self.space)
+        self.below = Folds(False, self._open_other)
+        self.below.set_margin_bottom(6)
+        page.append(self.below)
         return page
 
-    def show_bulk(self, n_conv, n_msgs, move_menu=None):
-        self.pm = None
-        self.key = None
-        what = f"{n_conv} conversation{'s' if n_conv != 1 else ''}"
-        if n_msgs != n_conv:
-            what += f" ({n_msgs} messages)"
-        self.bulk_title.set_label(f"{what} selected")
-        self.bulk_move.set_menu_model(move_menu)
-        self.bulk_move.set_visible(move_menu is not None)
-        self.stack.set_visible_child_name("bulk")
+    def _open_other(self, key):
+        self.owner.open_key(key, from_list=False)
 
-    # conversation cards
-    def set_thread(self, rows):
-        """rows: the other messages of this conversation, oldest first (dicts from the store)."""
-        self.thread_rows = rows or []
-        self._show_all_cards = False
-        self._fill_cards()
+    def _toggle_details(self):
+        show = not self.details_slide.get_reveal_child()
+        self.details_slide.set_reveal_child(show)
+        self.to_arrow.set_from_icon_name(f"dfm-chevron-{'up' if show else 'down'}-symbolic")
 
-    def _fill_cards(self):
-        child = self.cards.get_first_child()
-        while child:
-            nxt = child.get_next_sibling()
-            self.cards.remove(child)
-            child = nxt
-        rows = [r for r in self.thread_rows if (r["account"], r["folder"], r["uid"]) != self.key]
-        self.cards_scroll.set_visible(bool(rows))
-        if not rows:
+    # ------------------------------------------------------------ words in this message
+    def _find_bar(self):
+        self.find_entry = Gtk.SearchEntry(placeholder_text="Find in this message", width_chars=7, max_width_chars=30)
+        self.find_said = text(css=("dim", "small"))
+        self.find_entry.connect("search-changed", lambda e: self.body.find(e.get_text()))
+        self.find_entry.connect("activate", lambda e: self.body.find(e.get_text(), again=True))
+        self.find_entry.connect("next-match", lambda e: self.body.find(e.get_text(), again=True))
+        self.find_entry.connect("previous-match", lambda e: self.body.find(e.get_text(), False, again=True))
+        self.find_entry.connect("stop-search", lambda *_: self.stop_finding())
+        row = box(self.find_entry,
+                  picture_button("chevron-up", "The one before", lambda: self.body.find(self.find_entry.get_text(), False, again=True)),
+                  picture_button("chevron-down", "The next one", lambda: self.body.find(self.find_entry.get_text(), again=True)),
+                  self.find_said, box(hexpand=True), picture_button("close", "Stop finding", self.stop_finding), gap=4, css="find-bar",
+                  margin_start=12, margin_end=12)
+        self.find_slide = slide(row)
+        return self.find_slide
+
+    def find(self):
+        if self.pm is None:
             return
-        cur = next((r for r in self.thread_rows if (r["account"], r["folder"], r["uid"]) == self.key), None)
-        cur_date = cur["date"] if cur else 0
-        shown = rows
-        if len(rows) > 4 and not self._show_all_cards:
-            shown = rows[-3:]
-            more = Gtk.Button(halign=Gtk.Align.START)
-            more.set_child(label(f"Show {len(rows) - 3} earlier messages in this conversation",
-                                 css=("accent",)))
-            more.add_css_class("flat")
-            more.add_css_class("thread-more")
-            more.connect("clicked", self._more_cards)
-            self.cards.append(more)
-        for r in shown:
-            self.cards.append(self._card(r, newer=r["date"] > cur_date))
+        self.find_slide.set_reveal_child(True)
+        self.find_entry.grab_focus()
+        self.find_entry.select_region(0, -1)
+        if self.find_entry.get_text():
+            self.body.find(self.find_entry.get_text())
 
-    def _more_cards(self, *_):
-        self._show_all_cards = True
-        self._fill_cards()
-
-    def _card(self, r, newer=False):
-        btn = Gtk.Button()
-        btn.add_css_class("thread-card")
-        if not r["seen"]:
-            btn.add_css_class("unread")
-        box = Gtk.Box(spacing=10)
-        av = Adw.Avatar(size=28, show_initials=True, text=r["from_name"] or r["from_addr"] or "?")
-        box.append(av)
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
-        top = Gtk.Box(spacing=8)
-        name = r["from_name"] or r["from_addr"] or "Unknown sender"
-        who = label(name, css=("heading",), ellipsize=True)
-        who.set_hexpand(True)
-        top.append(who)
-        if newer:
-            top.append(label("Newer", css=("thread-newer",)))
-        top.append(label(long_date(r["date"]), css=("dim-label", "caption")))
-        col.append(top)
-        col.append(label(r["snippet"] or r["subject"] or "", css=("dim-label", "caption"), ellipsize=True))
-        box.append(col)
-        btn.set_child(box)
-        btn.set_tooltip_text("Open this message")
-        btn.connect("clicked", lambda *_: self.emit("open-other", (r["account"], r["folder"], r["uid"])))
-        return btn
-
-    # tools
-    def print_message(self):
-        if not self.pm:
-            return False
-        if not HAVE_WEBKIT:
-            from .winsupport.printing import print_text
-            pm = self.pm
-            heads = [pm.subject or "(no subject)", "From: " + self.from_label.get_label(),
-                     self.to_label.get_label(), "Date: " + long_date(pm.date)]
-            return print_text(self.get_root(), pm.subject, heads, pm.plain_text())
-        op = WebKit.PrintOperation.new(self.web)
-        op.run_dialog(self.get_root())
-        return True
-
-    def open_in_browser(self):
-        """Show the message in the computer's web browser (pictures from the internet still only if allowed)."""
-        if not self.pm:
-            return
-        page = mime.build_view_html(self.pm, False, self.allow_remote)
-        d = tempfile.mkdtemp(prefix="view-", dir=CACHE_DIR)
-        path = os.path.join(d, "message.html")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(page)
-        open_path(path, self.get_root())
-
-    def _link(self, uri):
-        if uri.startswith("mailto:"):
-            self.emit("mailto", uri)
-        elif uri.startswith(("http://", "https://")):
-            pm = self.pm
-            if pm is not None and getattr(self, "_links_of", None) is not pm:
-                self._links_of, self._link_words = pm, mime.link_texts(pm.html)
-            warn = mime.link_warning(uri, (self._link_words or {}).get(uri, "") if pm is not None else "")
-            if not warn:
-                open_uri(uri, self.get_root())
-                return
-            dlg = Adw.AlertDialog(heading="Careful: this link may be a trick",
-                                  body=warn + "\n\nOnly open it if you trust who sent this mail.")
-            dlg.add_response("cancel", "Don't open")
-            dlg.add_response("open", "Open anyway")
-            dlg.set_response_appearance("open", Adw.ResponseAppearance.DESTRUCTIVE)
-            dlg.set_default_response("cancel")
-            dlg.set_close_response("cancel")
-            dlg.connect("response", lambda d, r: r == "open" and open_uri(uri, self.get_root()))
-            dlg.present(self.get_root())
-
-    def show_source(self):
-        if not self.raw:
-            return
-        win = Adw.Window(title="Original message", default_width=760, default_height=620,
-                         transient_for=self.get_root(), modal=True)
-        tv = Adw.ToolbarView()
-        hb = Adw.HeaderBar()
-        copy = Gtk.Button(tooltip_text="Copy everything")
-        copy.set_child(Adw.ButtonContent(icon_name="edit-copy-symbolic", label="Copy all"))
-        text = self.raw.decode("utf-8", "replace")
-        copy.connect("clicked", lambda *_: (Gdk.Display.get_default().get_clipboard().set(text),
-                                            self.app.window.toast("Copied")))
-        hb.pack_start(copy)
-        tv.add_top_bar(hb)
-        view = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.CHAR,
-                            left_margin=12, right_margin=12, top_margin=10, bottom_margin=10)
-        view.get_buffer().set_text(text[:2_000_000])
-        sc = Gtk.ScrolledWindow(vexpand=True)
-        sc.set_child(view)
-        tv.set_content(sc)
-        win.set_content(tv)
-        win.present()
-
-    # showing
-    def clear(self):
-        self.pm = None
-        self.key = None
-        self.raw = None
-        self.thread_rows = []
-        self.stack.set_visible_child_name("empty")
-
-    def loading(self, key):
-        self.key = key
-        self.stack.set_visible_child_name("loading")
-
-    def show_error(self, key, message):
-        if key != self.key:
-            return
-        self.error_page.set_description(message)
-        self.stack.set_visible_child_name("error")
-
-    def reload(self):
-        if self.key:
-            if self.reopen:
-                self.reopen()
-            else:
-                self.app.window.open_key(self.key, force=True)
-
-    def set_spam(self, verdict, in_junk=False):
-        """Show the warning for mail the checks flagged."""
-        v = verdict or {}
-        label_ = v.get("label")
-        if in_junk or label_ not in ("spam", "suspect") or v.get("taught") == "ham":
-            self.spam_rev.set_reveal_child(False)
-            return
-        warn = self.spam_rev.get_child()
-        (warn.add_css_class if label_ == "spam" else warn.remove_css_class)("spam")
-        if label_ == "spam":
-            self.spam_title.set_label("This looks like spam or a scam. Don't click links or reply.")
-        else:
-            self.spam_title.set_label("Be careful: this message looks suspicious.")
-        why = v.get("why") or []
-        self.spam_why.set_label("\n".join("• " + w for w in why) if why else "")
-        self.spam_why.set_visible(bool(why))
-        self.spam_rev.set_reveal_child(True)
-
-    def show(self, key, raw):
-        if key != self.key:
-            return
-        try:
-            pm = mime.ParsedMessage(raw)
-        except Exception as e:
-            self.show_error(key, f"This message couldn't be read: {e}")
-            return
-        self.pm = pm
-        self.raw = raw
-        self.allow_remote = (self.app.config.get("remote_images") == "always" or
-                             pm.from_addr.lower() in self.app.config.get("trusted_senders") or [])
-        self.subject.set_label(pm.subject)
-        self.avatar.set_text(pm.from_name)
-        frm = pm.from_name + (f"  <{pm.from_addr}>" if pm.from_addr and pm.from_addr != pm.from_name else "")
-        self.from_label.set_label(frm)
-        to = "To: " + (mime.fmt_addresses(pm.to) or "(no recipient)")
-        if pm.cc:
-            to += "\nCc: " + mime.fmt_addresses(pm.cc)
-        self.to_label.set_label(to)
-        self.date_label.set_label(long_date(pm.date))
-        self._sender_check(pm)
-        self._fill_attachments()
-        self._fill_cards()
-        self._render()
-        self.stack.set_visible_child_name("message")
-
-    def _warm_up(self):
-        if getattr(self, "pm", None) is None:
-            self.web.load_html("<html><body></body></html>", "about:blank")
-        return False
-
-    def _render(self):
-        pm = self.pm
-        dark = Adw.StyleManager.get_default().get_dark()
-        remote = pm.html and mime.has_remote_content(pm.html)
-        self.banner.set_revealed(bool(remote) and not self.allow_remote)
-        if HAVE_WEBKIT:
-            page = mime.build_view_html(pm, dark, self.allow_remote)
-            rgba = Gdk.RGBA()
-            rgba.parse("#ffffff" if (pm.html or not dark) else "#242428")
-            self.web.set_background_color(rgba)
-            if pm.html or not dark:
-                self.body_frame.remove_css_class("dark-paper")
-            else:
-                self.body_frame.add_css_class("dark-paper")
-            self.web.load_html(page, "about:blank")
-        else:
-            self.browser_btn.set_visible(bool(pm.html))
-            if pm.html:
-                self.body_frame.remove_css_class("dark-paper")
-                images = {a.content_id: a.data for a in pm.attachments
-                          if a.content_id and a.content_type.startswith("image/")}
-                self.html_view.show_html(pm.html, images, self.allow_remote)
-            else:
-                (self.body_frame.add_css_class if dark else self.body_frame.remove_css_class)("dark-paper")
-                self.html_view.show_text(pm.text or pm.plain_text(), dark)
-
-    def _show_remote(self, *_):
-        self.allow_remote = True
-        self._render()
-        if self.pm and self.pm.from_addr:
-            self.emit("remote-allowed", self.pm.from_addr.lower())
-
-    def _decide(self, web, decision, kind):
-        if kind in (WebKit.PolicyDecisionType.NAVIGATION_ACTION, WebKit.PolicyDecisionType.NEW_WINDOW_ACTION):
-            uri = decision.get_navigation_action().get_request().get_uri()
-            if uri in ("about:blank", "") or uri.startswith("data:"):
-                return False
-            decision.ignore()
-            self._link(uri)
+    def stop_finding(self):
+        if self.find_slide.get_reveal_child():
+            self.find_slide.set_reveal_child(False)
+            self.body.find_clear()
+            self.find_said.set_label("")
             return True
         return False
 
+    def _found(self, _b, at, n):
+        if self.find_entry.get_text():
+            self.find_said.set_label("Not in this message" if not n else (f"{at} of {n}" if at else f"{n} found"))
+
+    # ------------------------------------------------------------ showing
+    def clear(self):
+        self._stop_wait()
+        was = self.key is not None
+        self.key = self.pm = self.row = self._invite = None
+        self.rows = []
+        self.bar.set_visible(False)
+        if was:
+            self.body.clear()
+        self.stack.set_visible_child_name("empty")
+
+    def _stop_wait(self):
+        if self._wait:
+            GLib.source_remove(self._wait)
+            self._wait = 0
+
+    def expect(self, key, row, rows):
+        """This message is coming: what the list knows about it shows straight away."""
+        self._stop_wait()
+        self.key, self.pm, self.row, self._invite = key, None, row or {}, None
+        self.rows = rows or []
+        r = self.row
+        self.stop_finding()
+        self.subject.set_label(r.get("subject") or "(no subject)")
+        self.count.set_visible(len(self.rows) > 1)
+        self.count.set_label(f"{len(self.rows)} messages")
+        self._show_folds()
+        self._who(r.get("from_name") or "", r.get("from_addr") or "", mime.addresses(r.get("to_addrs")) + mime.addresses(r.get("cc_addrs")),
+                  r.get("date") or 0)
+        self.badge.set_visible(False)
+        self.stop_button.set_visible(False)
+        self.details_slide.set_reveal_child(False)
+        self.to_arrow.set_from_icon_name("dfm-chevron-down-symbolic")
+        empty(self.notes)
+        self.notes.set_visible(False)
+        self.files_scroll.set_visible(False)
+        self.bar.set_visible(True)
+        self.refresh_buttons()
+        self.stack.set_visible_child_name("message")
+        # most messages are here in a blink; only say "getting it" when it takes a moment
+        self._wait = GLib.timeout_add(160, self._say_wait)
+
+    def _say_wait(self):
+        self._wait = 0
+        self.waiting.set_label("Getting the message…")
+        self.space.set_visible_child_name("wait")
+        return False
+
+    def progress(self, key, so_far, total):
+        if key == self.key and self.pm is None and total > 400_000:
+            self.waiting.set_label(f"Getting the message… {mime.human_size(so_far)} of {mime.human_size(total)}")
+
+    def failed(self, key, error):
+        if key != self.key:
+            return
+        self._stop_wait()
+        gone = getattr(error, "kind", "") == "gone"
+        self.trouble.say("This message is gone" if gone else "Couldn't get this message", str(error),
+                         picture="mail-off" if gone else "cloud-off",
+                         buttons=[] if gone else [tool("reload", "Try again", None, lambda: self.owner.open_key(key, again=True),
+                                                       css=("soft-button",))])
+        self.space.set_visible_child_name("error")
+
+    def show(self, key, pm):
+        if key != self.key:
+            return
+        self._stop_wait()
+        self.pm = pm
+        self.row = self.app.store.message(*key) or self.row or {}
+        self.subject.set_label(pm.subject)
+        self._who(pm.from_name, pm.from_addr, pm.to + pm.cc, pm.date)
+        self._fill_details(pm)
+        self._sender_check(pm)
+        self._fill_notes()
+        self._fill_files()
+        allow = self.app.config.get("remote_images") == "always" or \
+            pm.from_addr.lower() in (self.app.config.get("trusted_senders") or [])
+        self.body.show_message(pm, allow and self.owner.special(key) != "junk")
+        self.space.set_visible_child_name("body")
+        self.refresh_buttons()
+
+    def look_changed(self):
+        self.body.again()
+
+    def _mine(self):
+        return self.app.config.my_addresses()
+
+    def _who(self, name, addr, people, date):
+        self.avatar.set_person(name, addr)
+        self.from_name.set_label(name or addr or "Unknown sender")
+        self.from_name.set_tooltip_text(addr or None)
+        words = to_words(people, self._mine())
+        self.to_text.set_label(words)
+        self.to_text.set_width_chars(min(len(words), 12))          # “To you” is never cut short
+        self.when.set_label(message_when(date))
+        self.when.set_tooltip_text(long_date(date))
+
+    def _fill_details(self, pm):
+        empty(self.details)
+        rows = [("From", mime.fmt_addresses(pm.from_)), ("To", mime.fmt_addresses(pm.to)), ("Cc", mime.fmt_addresses(pm.cc)),
+                ("Bcc", mime.fmt_addresses(pm.bcc)), ("Sent", long_date(pm.date))]
+        if pm.reply_to and [a.lower() for _n, a in pm.reply_to] != [a.lower() for _n, a in pm.from_]:
+            rows.append(("Replies go to", mime.fmt_addresses(pm.reply_to)))
+        n = 0
+        for k, v in rows:
+            if v:
+                what = text(k, ("dim", "small"))
+                what.set_valign(Gtk.Align.START)
+                self.details.attach(what, 0, n, 1, 1)
+                self.details.attach(text(v, "small", wrap=True, select=True, expand=True), 1, n, 1, 1)
+                n += 1
+
+    def _show_folds(self):
+        at = next((i for i, r in enumerate(self.rows) if (r["account"], r["folder"], r["uid"]) == self.key), None)
+        if at is None:
+            self.above.show_rows([])
+            self.below.show_rows([])
+            return
+        self.above.show_rows(self.rows[:at])
+        self.below.show_rows(self.rows[at + 1:])
+
+    def update_conversation(self, rows):
+        """Something in the conversation changed (a new answer came, or one was read)."""
+        def look(rs):
+            return [(r["account"], r["folder"], r["uid"], r["seen"], r["attach"]) for r in rs]
+        if look(rows) != look(self.rows):
+            self.rows = rows
+            self.count.set_visible(len(rows) > 1)
+            self.count.set_label(f"{len(rows)} messages")
+            self._show_folds()
+
+    def refresh_buttons(self):
+        """Unread, Star, Junk and Keep writing follow the message's state."""
+        if self.key is None:
+            return
+        r = self.app.store.message(*self.key) or self.row or {}
+        special = self.owner.special(self.key)
+        draft = special == "drafts"
+        self.b_draft.set_visible(draft)
+        for b in (self.b_reply, self.b_all, self.b_forward, self.b_later, self.b_junk):
+            b.set_visible(not draft)
+        self.b_later.set_visible(not draft and special != "sent")
+        self.b_junk.set_visible(not draft and special != "sent")
+        have = self.pm is not None
+        for b in (self.b_draft, self.b_reply, self.b_forward):
+            b.set_sensitive(have)
+        others = {a.lower() for _n, a in (self.pm.to + self.pm.cc if have else ())} - self._mine()
+        others -= {(self.pm.from_addr if have else "").lower()}
+        self.b_all.set_sensitive(have and bool(others))
+
+        def set_to(b, picture, words, tip, what):
+            if b.what != what:
+                b.what, b.picture = what, picture
+                restyle(b, picture, words, tip)
+        if special == "junk":
+            set_to(self.b_junk, "check-circle", "Not junk", "It's real mail: move it back to the Inbox", "not_junk")
+        else:
+            set_to(self.b_junk, "block", "Junk", "It's junk or a scam: move it to Junk and learn from it (!)", "junk")
+        if r.get("seen", 1):
+            set_to(self.b_unread, "mail", "Unread", "Mark it as unread (U)", "unread")
+        else:
+            set_to(self.b_unread, "mail-open", "Read", "Mark it as read (Shift+I)", "read")
+        if r.get("flagged"):
+            set_to(self.b_star, "star-solid", "Starred", "Take the star off (S)", "unstar")
+        else:
+            set_to(self.b_star, "star", "Star", "Star it, so it's easy to find (S)", "star")
+        self.b_archive.set_sensitive(special not in ("archive", "all"))
+        self.b_delete.set_tooltip_text("Delete it for good" if special == "trash" else "Move it to Trash (Delete)")
+
+    # ------------------------------------------------------------ is it really from them?
     def _sender_check(self, pm):
-        b = self.sender_badge
-        for c in ("verified", "unverified"):
-            b.remove_css_class(c)
+        from . import spam
         try:
-            from . import spam
             sig = spam.header_signals(pm.msg, pm.from_name, pm.from_addr)
-        except Exception:
+        except Exception as e:
+            print("sender check:", e)
             sig = {}
-        dom = (pm.from_addr or "").rpartition("@")[2]
+        b, dom = self.badge, (pm.from_addr or "").rpartition("@")[2]
         if sig.get("spoof"):
-            b.set_label("⚠ Be careful")
-            b.add_css_class("unverified")
-            b.set_tooltip_text(sig["spoof"])
-        elif sig.get("auth") == "pass":
-            b.set_label("✓ Verified")
-            b.add_css_class("verified")
-            b.set_tooltip_text(f"{dom}'s own mail server proved this really came from {dom}.")
+            look = ("bad", "shield-alert", "Be careful", sig["spoof"])
+        elif sig.get("auth") == "pass" and self.app.service.spam.server_writes(self.key[0], sig.get("by")):
+            look = ("good", "shield-check", "Verified", f"Your mail server checked that this really came from {dom}.")
         elif sig.get("auth") == "fail":
-            b.set_label("⚠ Not verified")
-            b.add_css_class("unverified")
-            b.set_tooltip_text(f"This says it's from {dom}, but {dom}'s checks failed, so it may be fake. "
-                               "Be careful with its links and attachments.")
+            look = ("warn", "shield-alert", "Not verified", f"This says it's from {dom}, but {dom}'s checks failed, so it may be "
+                    "fake. Be careful with its links and files.")
         else:
             b.set_visible(False)
             return
+        for c in ("good", "warn", "bad"):
+            b.remove_css_class(c)
+        b.add_css_class(look[0])
+        b.picture.set_from_icon_name(f"dfm-{look[1]}-symbolic")
+        b.words.set_label(look[2])
+        b.set_tooltip_text(look[3])
         b.set_visible(True)
 
-    # attachments
-    def _fill_attachments(self):
-        child = self.attach_box.get_first_child()
-        while child:
-            nxt = child.get_next_sibling()
-            self.attach_box.remove(child)
-            child = nxt
-        atts = self.pm.visible_attachments
-        self.attach_box.set_visible(bool(atts))
-        for att in atts:
-            btn = Gtk.MenuButton()
-            btn.add_css_class("attachment-chip")
-            content = Gtk.Box(spacing=8)
-            gicon = Gio.content_type_get_icon(Gio.content_type_from_mime_type(att.content_type) or att.content_type)
-            content.append(Gtk.Image(gicon=gicon))
-            content.append(label(att.filename, ellipsize=True))
-            content.append(label(mime.human_size(att.size), css=("dim-label", "caption")))
-            btn.set_child(content)
-            pop = Gtk.Popover()
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=6, margin_bottom=6,
-                          margin_start=6, margin_end=6)
-            risk = mime.attachment_risk(att.filename, att.content_type)
-            if risk:
-                btn.add_css_class("risky")
-                content.prepend(Gtk.Image(icon_name="dialog-warning-symbolic", css_classes=["risk-icon"]))
-                warn = label(mime.RISK_TEXT[risk], wrap=True, css=("risk-text",))
-                warn.set_max_width_chars(34)
-                box.append(warn)
-            if risk not in ("program", "disguised"):
-                b_open = Gtk.Button(label="Open")
-                b_open.add_css_class("flat")
-                b_open.connect("clicked", lambda _b, a=att, p=pop, r=risk: (p.popdown(), self._ask_open(a, r)))
-                box.append(b_open)
-            b_save = Gtk.Button(label="Save to…")
-            b_save.add_css_class("flat")
-            b_save.connect("clicked", lambda _b, a=att, p=pop: (p.popdown(), self._save(a)))
-            box.append(b_save)
-            pop.set_child(box)
-            btn.set_popover(pop)
-            self.attach_box.append(btn)
+    # ------------------------------------------------------------ the coloured strips
+    def _fill_notes(self):
+        empty(self.notes)
+        pm, key, r = self.pm, self.key, self.row or {}
+        special = self.owner.special(key)
+        junk = special == "junk"
+        v = {}
+        try:
+            v = json.loads(r.get("spam") or "{}") or {}
+        except ValueError:
+            pass
+        flagged = not junk and v.get("label") in ("spam", "suspect") and v.get("taught") != "ham"
+        if flagged:
+            bad = v["label"] == "spam"
+            why = "\n".join("• " + w for w in v.get("why") or [])
+            self.notes.append(Note("shield-alert", "bad" if bad else "warn",
+                                   "This looks like junk or a scam. Don't click its links and don't answer."
+                                   if bad else "Be careful with this one: something about it isn't right.", why,
+                                   [tool("block", "Junk", "Move it to Junk", lambda: self.owner.do("junk"), css=("danger-solid",)),
+                                    tool("check", "It's fine", "Don't warn me about this sender again",
+                                         lambda: self.owner.do("safe"), css=("soft-button",))]))
+        elif r.get("woke"):
+            self.notes.append(Note("alarm", "info", "You asked to be reminded of this"))
+        back = next((t for t, m in self.app.store.reminders() if (m["account"], m["folder"], m["uid"]) == key), None)
+        if back:
+            said = when_words(back)
+            self.notes.append(Note("alarm", "info", f"This comes back {said if said.startswith(('today', 'tomorrow')) else 'on ' + said}", "",
+                                   [tool(None, "Bring it back now", None, lambda: self.owner.do("bring_back"), css=("soft-button",))]))
+        if not flagged and not junk:
+            self._invitation(pm)
+        self.stop_button.set_visible(not flagged and not junk and bool(pm.unsubscribe()))
+        if pm.html and mime.has_remote_content(pm.html) and not (
+                self.app.config.get("remote_images") == "always" or
+                pm.from_addr.lower() in (self.app.config.get("trusted_senders") or [])):
+            self._pictures_note(junk)
+        self.notes.set_visible(self.notes.get_first_child() is not None)
 
-    def _ask_open(self, att, risk):
-        if not risk:
-            self._open(att)
+    def _pictures_note(self, junk):
+        pm = self.pm
+        note = None
+
+        def show(always=False):
+            self.body.show_message(pm, True)
+            self.notes.remove(note)
+            self.notes.set_visible(self.notes.get_first_child() is not None)
+            if always:
+                self.owner.do("trust_pictures")
+        buttons = [tool("image", "Show pictures", None, show, css=("soft-button",))]
+        if not junk and pm.from_addr:
+            buttons.append(menu_button(None, "", "More about pictures", lambda: [[
+                Item(f"Always show pictures from {pm.from_name}", "check", lambda: show(True)),
+                Item("Always show all pictures…", "settings", lambda: self.owner.do("picture_settings"))]],
+                css=("flat", "icon-only"), arrow=True, width=300))
+        note = Note("image", "", "", "Pictures are off, so the sender can't see that you opened this.", buttons)
+        self.notes.append(note)
+
+    def _invitation(self, pm):
+        inv = self._invite = invites.find(pm)
+        if inv is None:
             return
-        dlg = Adw.AlertDialog(heading=f"Open {os.path.basename(att.filename)}?",
-                              body=mime.RISK_TEXT[risk] + "\n\nOnly open it if you were expecting it "
-                              "from someone you know.")
-        dlg.add_response("cancel", "Don't open")
-        dlg.add_response("open", "Open anyway")
-        dlg.set_response_appearance("open", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.set_default_response("cancel")
-        dlg.set_close_response("cancel")
-        dlg.connect("response", lambda d, r: r == "open" and self._open(att))
-        dlg.present(self.get_root())
+        when = inv.when()
+        words = "\n".join(x for x in (f"{when}{f' ({inv.repeats.lower()})' if inv.repeats else ''}", inv.place,
+                                      f"From {inv.host[0] or inv.host[1]}" if inv.host[1] else "") if x)
+        add = tool("calendar", "Add to calendar", "Open it in your calendar", lambda: self.owner.do("calendar", inv), css=("flat",))
+        if inv.cancelled:
+            self.notes.append(Note("calendar", "warn", f"Cancelled: {inv.about}", words))
+            return
+        if inv.method == "REPLY":
+            said = {"ACCEPTED": "is coming", "DECLINED": "can't make it", "TENTATIVE": "might come"}
+            g = inv.guests[0] if inv.guests else None
+            if g and g[2] in said:
+                self.notes.append(Note("calendar", "good" if g[2] == "ACCEPTED" else "info",
+                                       f"{g[0] or pm.from_name} {said[g[2]]}", f"{inv.about}\n{when}"))
+            return
+        answered = (self.app.config.get("invite_answers") or {}).get(f"{inv.uid}/{inv.seq}")
+        note = Note("calendar", "info", inv.about, words)
+        if inv.over:
+            note.say(inv.about, words + "\nThis is over already.")
+        elif inv.wants_answer and inv.host[1].lower() not in self._mine():
+            buttons = {}
+            for what, picture, label in (("yes", "check", "Yes"), ("maybe", "help", "Maybe"), ("no", "close", "No")):
+                b = tool(picture, label, {"yes": "Say you'll be there", "maybe": "Say you might be there",
+                                          "no": "Say you can't make it"}[what], None,
+                         css=("solid" if what == answered else "soft-button",), size=15)
+                b.connect("clicked", lambda _b, w=what: self.owner.do("answer_invite", inv, w))
+                buttons[what] = b
+                note.side.append(b)
+        if not inv.over:
+            note.body.append(box(add, margin_top=2))
+        self.notes.append(note)
 
-    def _open(self, att):
-        d = tempfile.mkdtemp(prefix="open-", dir=CACHE_DIR)
-        safe = os.path.basename(att.filename).replace("/", "_").replace("\\", "_") or "attachment"
-        path = os.path.join(d, safe)
-        with open(path, "wb") as f:
-            f.write(att.data)
-        os.chmod(path, 0o600)
-        mime.mark_from_internet(path)
-        open_path(path, self.get_root())
+    def refresh_notes(self):
+        if self.pm is not None:
+            self.row = self.app.store.message(*self.key) or self.row          # (“It's fine” changes what's known about it)
+            self._fill_notes()
 
-    def _save(self, att):
-        dlg = Gtk.FileDialog(title="Save attachment", initial_name=os.path.basename(att.filename))
-        downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
-        if downloads:
-            dlg.set_initial_folder(Gio.File.new_for_path(downloads))
-
-        def done(d, res):
-            try:
-                f = d.save_finish(res)
-            except GLib.Error:
-                return
-            if f:
-                f.replace_contents(att.data, None, False, Gio.FileCreateFlags.REPLACE_DESTINATION, None)
-                if f.get_path():
-                    mime.mark_from_internet(f.get_path())
-                self.app.window.toast(f"Saved {f.get_basename()}")
-        dlg.save(self.get_root(), None, done)
+    # ------------------------------------------------------------ files
+    def _fill_files(self):
+        self.files.clear()
+        atts = self.pm.visible_attachments
+        if self._invite is not None:
+            atts = [a for a in atts if not (a.filename.lower().endswith(".ics") or a.content_type == "text/calendar")]
+        self.files_scroll.set_visible(bool(atts))
+        for a in atts:
+            self.files.append(files.FileCard(a, lambda: self.owner))
+        if len(atts) > 1:
+            every = tool("download", "Save all", f"Save all {len(atts)} files", lambda: files.save_all(self.owner, atts),
+                         css=("soft-button",))
+            every.set_valign(Gtk.Align.CENTER)
+            self.files.append(every)

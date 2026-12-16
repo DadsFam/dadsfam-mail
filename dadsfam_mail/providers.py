@@ -12,7 +12,7 @@ class Provider:
     name: str
     blurb: str
     color: str
-    icon: str
+    mark: str                # a letter, or the name of one of our pictures
     imap: tuple = None   # (host, port, security)
     smtp: tuple = None
     domains: tuple = ()
@@ -25,37 +25,35 @@ class Provider:
 
 
 PROVIDERS = [
-    Provider("gmail", "Gmail", "Gmail and Google Workspace", "#ea4335", "mail-unread-symbolic",
+    Provider("gmail", "Gmail", "Gmail and Google Workspace", "#d93025", "G",
              ("imap.gmail.com", 993, "ssl"), ("smtp.gmail.com", 465, "ssl"),
              ("gmail.com", "googlemail.com"), auth="oauth-google", save_sent=False,
              password_label="App password",
-             password_help="An app password is a 16-letter password just for mail apps. It works, but it "
-                           "skips your 2-Step Verification, so “Sign in with Google” above is safer.",
+             password_help="An app password is 16 letters that Google makes just for a mail app. You need 2-Step Verification "
+                           "for it. Press the button, give it any name, and paste the letters here.",
              help_url="https://myaccount.google.com/apppasswords",
              help_url_label="Make an app password"),
-    Provider("outlook", "Outlook", "Outlook.com, Hotmail, Live and Microsoft 365", "#0078d4",
-             "mail-send-receive-symbolic",
+    Provider("outlook", "Outlook", "Outlook, Hotmail, Live and Microsoft 365", "#0f6cbd", "O",
              ("outlook.office365.com", 993, "ssl"), ("smtp-mail.outlook.com", 587, "starttls"),
              ("outlook.com", "hotmail.com", "live.com", "msn.com", "outlook.co.za", "hotmail.co.za",
               "live.co.za"),
              auth="oauth-microsoft", save_sent=False),
-    Provider("yahoo", "Yahoo", "Yahoo Mail", "#6001d2", "mail-mark-important-symbolic",
+    Provider("yahoo", "Yahoo", "Yahoo Mail", "#6001d2", "Y",
              ("imap.mail.yahoo.com", 993, "ssl"), ("smtp.mail.yahoo.com", 465, "ssl"),
              ("yahoo.com", "yahoo.co.za", "ymail.com", "rocketmail.com"), save_sent=False,
              password_label="App password",
              password_help="Yahoo needs an app password for mail apps. Make one in your Yahoo account security page.",
              help_url="https://login.yahoo.com/account/security",
              help_url_label="Open Yahoo security"),
-    Provider("icloud", "iCloud", "iCloud Mail", "#8e8e93", "weather-overcast-symbolic",
+    Provider("icloud", "iCloud", "Apple's iCloud Mail", "#5f6470", "cloud",
              ("imap.mail.me.com", 993, "ssl"), ("smtp.mail.me.com", 587, "starttls"),
              ("icloud.com", "me.com", "mac.com"),
              password_label="App-specific password",
              password_help="Apple needs an app-specific password. Make one at account.apple.com under Sign-In and Security.",
              help_url="https://account.apple.com",
              help_url_label="Open Apple account"),
-    Provider("domain", "Your own domain", "Business mail on cPanel hosting, like SA Domainz", "#2ec27e",
-             "network-server-symbolic"),
-    Provider("other", "Other", "Any IMAP mailbox", "#77767b", "mail-message-new-symbolic"),
+    Provider("domain", "Your own domain", "Business mail on a hosting server, like SA Domainz", "#17804f", "globe"),
+    Provider("other", "Something else", "Any mailbox that works with IMAP", "#5a5d73", "at"),
 ]
 
 BY_KEY = {p.key: p for p in PROVIDERS}
@@ -67,6 +65,20 @@ def provider_for_email(email):
         if domain in p.domains:
             return p
     return None
+
+
+def find_out(email):
+    """(provider, servers or None) for an address. Asks the internet, so never on the main thread."""
+    p = provider_for_email(email)
+    if p is None:
+        from . import mx
+        p = BY_KEY.get(mx.provider(email.rsplit("@", 1)[-1]))
+    if p is not None and p.imap:
+        smtp = p.smtp
+        if p.key == "outlook" and provider_for_email(email) is None:
+            smtp = ("smtp.office365.com", 587, "starttls")        # Microsoft 365 for companies sends through another server
+        return p, ServerGuess(p.imap, smtp, p.key)
+    return BY_KEY["domain"], detect(email)
 
 
 @dataclass

@@ -1,382 +1,325 @@
-/* DadsFam Mail look: soft gradients, glow on the main buttons, calm lists. */
-@define-color df_a #3a8ff7;
-@define-color df_b #6a4ff0;
-@define-color df_c #b03fd6;
+/* DadsFam Mail 2.0
 
-.brand-title {
-  font-weight: 800;
-  font-size: 1.15em;
-  color: @df_b;
-}
-.compose-button {
-  background-image: linear-gradient(120deg, @df_a, @df_b 55%, @df_c);
-  color: white;
-  font-weight: 700;
-  border-radius: 14px;
-  padding: 10px 18px;
-  box-shadow: 0 4px 16px alpha(@df_b, 0.45);
-  transition: box-shadow 250ms ease, transform 200ms ease;
-}
-.compose-button:hover {
-  box-shadow: 0 6px 26px alpha(@df_c, 0.65);
-}
-.compose-button:active { transform: scale(0.98); }
-.compose-button label, .compose-button image { color: white; }
+   The colours (df_window, df_card, df_accent ...) come from appearance.py, which works them out from the colour you
+   pick and from light or dark. This file only has shapes, sizes and which colour goes where.
 
-.send-button {
-  background-image: linear-gradient(120deg, @df_a, @df_b 60%, @df_c);
-  color: white;
-  font-weight: 700;
-  border-radius: 999px;
-  padding: 4px 18px;
-  box-shadow: 0 2px 12px alpha(@df_b, 0.5);
-}
-.send-button:disabled { opacity: 0.5; }
+   Rules of the house
+   - the window is a soft tint; what you read sits on white sheets with round corners
+   - the blue-to-purple colour run is only for the one main button of a window
+   - unread means: bold, with one dot. Nothing else.
+   - every button that does something has its word next to its picture                                             */
 
-.hero-icon {
-  -gtk-icon-size: 112px;
-  -gtk-icon-shadow: 0 6px 24px alpha(@df_b, 0.55);
-  animation: float 4s ease-in-out infinite;
-}
-@keyframes float {
-  0% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
-  100% { transform: translateY(0); }
-}
+/* ------------------------------------------------------------------ windows and bars */
+window.csd, window.background { background-color: @df_window; color: @df_text; }
+headerbar, toolbarview > .top-bar, toolbarview > .bottom-bar, toolbarview > .top-bar.raised,
+toolbarview > .bottom-bar.raised { background: none; box-shadow: none; border: none; }
+headerbar { min-height: 54px; padding: 0 8px; }
+.main-header { min-height: 60px; padding: 0 10px 0 12px; }
+.brand { font-weight: 800; font-size: 1.16em; letter-spacing: -0.015em; }
+.sheet { background-color: @df_card; border: 1px solid @df_line; border-radius: 18px; }
+.sheet-part { background-color: @df_card; }
+separator { background-color: @df_line; }
+.dim { color: @df_muted; }
+.small { font-size: 0.88em; }
+.strong { font-weight: 700; }
+.big-title { font-size: 1.36em; font-weight: 800; letter-spacing: -0.015em; }
+.huge-title { font-size: 1.75em; font-weight: 800; letter-spacing: -0.02em; }
+.section-title { font-size: 0.82em; font-weight: 700; color: @df_muted; letter-spacing: 0.01em; }
+.good-text { color: @df_good; }
+.warn-text { color: @df_warn; }
+.bad-text { color: @df_bad; }
+.accent-text { color: @df_accent_text; }
 
-.unread-badge {
-  background-image: linear-gradient(120deg, @df_a, @df_b);
-  color: white;
-  font-weight: 700;
-  font-size: 0.8em;
-  border-radius: 999px;
-  padding: 0 7px;
-  min-width: 10px;
-}
-.account-dot {
-  min-width: 10px;
-  min-height: 10px;
-  border-radius: 999px;
-}
-.account-header {
-  font-weight: 700;
-  font-size: 0.9em;
-  opacity: 0.85;
-  margin-top: 10px;
-}
-.folder-row-depth-1 { margin-left: 14px; }
-.folder-row-depth-2 { margin-left: 28px; }
-.folder-row-depth-3 { margin-left: 42px; }
+/* ------------------------------------------------------------------ buttons */
+button { border-radius: 11px; }
+button.text-button, button.image-text-button { font-weight: 600; }
+button.pill { border-radius: 999px; padding: 9px 24px; }
+.tool { padding: 5px 12px; min-height: 28px; border-radius: 11px; font-weight: 600; }
+.tool.flat, menubutton.tool.flat > button { background: none; box-shadow: none; }
+menubutton.tool { padding: 0; min-height: 0; }
+menubutton.tool > button { padding: 5px 12px; min-height: 28px; border-radius: 11px; font-weight: 600; }
+.tool.flat:hover, menubutton.tool.flat > button:hover { background-color: @df_hover; color: @df_accent_text; }
+.tool.flat:active, menubutton.tool.flat > button:active, menubutton.tool.flat > button:checked {
+  background-color: @df_press; color: @df_accent_text; }
+.tool:disabled, menubutton.tool:disabled > button { opacity: 0.45; filter: none; }
+menubutton.tool:disabled { opacity: 1; filter: none; }
+.tool.danger:hover, menubutton.tool.danger > button:hover { background-color: @df_bad_soft; color: @df_bad; }
+.tool.icon-only, menubutton.tool.icon-only > button { padding: 5px; min-width: 28px; }
 
-.message-row { padding: 9px 10px 9px 6px; }
-.message-row .sender { font-size: 1.0em; }
-.message-row.unread .sender { font-weight: 800; }
-.message-row.unread .subject { font-weight: 700; }
-.message-row .subject { font-size: 0.95em; }
-.message-row .snippet { font-size: 0.88em; opacity: 0.62; }
-.message-row .date { font-size: 0.82em; opacity: 0.65; font-feature-settings: "tnum"; }
-.message-row.unread .date { color: @df_b; opacity: 1; font-weight: 700; }
-.unread-dot {
-  min-width: 8px; min-height: 8px; border-radius: 999px;
-  background-image: linear-gradient(120deg, @df_a, @df_c);
-  box-shadow: 0 0 8px alpha(@df_b, 0.8);
-}
-.account-stripe { min-width: 4px; border-radius: 4px; }
-.star-on { color: #f5c211; }
+/* the toolbar: picture above its word, every button the same height */
+.toolrow { padding: 8px 12px; }
+.toolrow .tool, .toolrow menubutton.tool > button { padding: 6px 8px; min-width: 48px; min-height: 42px; border-radius: 12px;
+  font-size: 0.84em; font-weight: 600; }
+.toolrow menubutton.tool { padding: 0; min-width: 0; min-height: 0; font-size: 1em; }
+.toolrow.no-words .tool, .toolrow.no-words menubutton.tool > button { min-width: 30px; min-height: 30px; }
+.toolrow separator { margin: 9px 5px; }
 
-.reader-subject { font-size: 1.6em; font-weight: 800; }
-.reader-card {
-  border-radius: 16px;
-  background: alpha(@card_bg_color, 0.9);
-  box-shadow: 0 1px 3px alpha(black, 0.12);
-}
-.paper {
-  border-radius: 14px;
-  background: white;
-  box-shadow: 0 1px 4px alpha(black, 0.15);
-}
-.attachment-chip {
-  border-radius: 12px;
-  padding: 6px 12px;
-}
-.provider-card {
-  border-radius: 16px;
-  padding: 0;
-  min-width: 190px;
-  transition: box-shadow 200ms ease, transform 150ms ease;
-}
-.provider-card:hover { box-shadow: 0 4px 18px alpha(@df_b, 0.35); }
-.provider-badge {
-  border-radius: 14px;
-  min-width: 44px;
-  min-height: 44px;
-  color: white;
-}
-.provider-badge image { color: white; -gtk-icon-size: 22px; }
-.soft-hint { opacity: 0.7; font-size: 0.92em; }
-.big-pill {
-  border-radius: 999px;
-  padding: 10px 26px;
-  font-weight: 700;
-}
-.gradient-pill {
-  background-image: linear-gradient(120deg, @df_a, @df_b 55%, @df_c);
-  color: white;
-  box-shadow: 0 4px 16px alpha(@df_b, 0.45);
-}
-.compose-body {
-  font-size: 1.05em;
-  padding: 0;
-}
-.paper.dark-paper {
-  background: #242428;
-  box-shadow: 0 0 0 1px alpha(white, 0.08);
-}
+.primary { background-image: linear-gradient(115deg, @df_a, @df_b 58%, @df_c); color: white; font-weight: 700; border: none;
+  box-shadow: 0 2px 8px @df_press; }
+.primary:hover { background-image: linear-gradient(115deg, shade(@df_a, 0.93), shade(@df_b, 0.93) 58%, shade(@df_c, 0.93)); }
+.primary:active { background-image: linear-gradient(115deg, shade(@df_a, 0.84), shade(@df_b, 0.84) 58%, shade(@df_c, 0.84)); }
+.primary:disabled { opacity: 0.5; }
+.to-line { margin-left: -6px; }
+.write { border-radius: 14px; min-height: 34px; padding: 6px 16px; font-size: 1.04em; }
+splitbutton.primary { background: none; box-shadow: none; }
+.solid, button.suggested-action { background-color: @df_accent; color: @df_on_accent; font-weight: 700; }
+.solid:hover, button.suggested-action:hover { background-color: shade(@df_accent, 0.92); }
+.solid:active, button.suggested-action:active { background-color: shade(@df_accent, 0.82); }
+button.destructive-action, .danger-solid { background-color: @df_bad_soft; color: @df_bad; font-weight: 700; }
+.soft-button { background-color: @df_soft; color: @df_accent_text; font-weight: 700; }
+.soft-button:hover { background-color: @df_press; }
+button.link-like { background: none; color: @df_accent_text; font-weight: 600; padding: 2px 6px; min-height: 20px; }
+button.link-like:hover { background-color: @df_hover; }
 
-/* 1.1: conversations, filters, quick actions, bulk, rules, editor */
-.thread-count {
-  font-size: 0.75em; font-weight: 700; padding: 0 7px; border-radius: 99px; min-height: 16px;
-  background: alpha(currentColor, 0.10);
-}
-.message-row.unread .thread-count { background: alpha(@df_b, 0.18); color: @df_b; }
-.quick-actions { margin: -6px -4px -6px 0; }
-.quick-btn { min-width: 26px; min-height: 26px; padding: 2px; }
-.quick-btn:hover { background: alpha(@df_b, 0.16); color: @df_b; }
-.pick-check check { min-width: 18px; min-height: 18px; border-radius: 6px; }
-.pick-check check:checked { background-image: linear-gradient(120deg, @df_a, @df_b); color: white; }
-.filter-chips { border-bottom: 1px solid alpha(currentColor, 0.07); }
-.filter-chip {
-  border-radius: 99px; padding: 2px 12px; min-height: 26px; font-size: 0.9em; font-weight: 600;
-  background: alpha(currentColor, 0.06);
-}
-.filter-chip:checked {
-  background-image: linear-gradient(120deg, @df_a, @df_b); color: white;
-  box-shadow: 0 2px 10px alpha(@df_b, 0.35);
-}
-.drag-chip {
-  padding: 6px 14px; border-radius: 99px; color: white; font-weight: 700;
-  background-image: linear-gradient(120deg, @df_a, @df_b);
-  box-shadow: 0 4px 16px alpha(@df_b, 0.45);
-}
-row.drop-hover { background: alpha(@df_b, 0.20); box-shadow: inset 0 0 0 2px alpha(@df_b, 0.6); border-radius: 8px; }
-.thread-card {
-  padding: 8px 10px; border-radius: 12px; background: alpha(currentColor, 0.045);
-  border: 1px solid alpha(currentColor, 0.06);
-}
-.thread-card:hover { background: alpha(@df_b, 0.10); border-color: alpha(@df_b, 0.25); }
-.thread-card.unread .heading { color: @df_b; }
-.thread-newer { font-size: 0.75em; font-weight: 700; color: @df_b; }
-.thread-more { padding: 2px 6px; }
-.bulk-icon { color: @df_b; -gtk-icon-shadow: 0 0 18px alpha(@df_b, 0.45); }
-.bulk-button { padding: 10px 16px; border-radius: 14px; min-width: 130px; }
-.bulk-button:not(.destructive-action):hover { background: alpha(@df_b, 0.14); }
-.editor-card { padding: 0; }
-.format-bar button { min-width: 30px; min-height: 30px; border-radius: 8px; }
-.format-bar button:checked,
-.format-bar button:checked:hover {
-  background-image: linear-gradient(120deg, @df_a, @df_b); color: white;
-  box-shadow: 0 2px 8px alpha(@df_b, 0.4);
-}
-.swatch { padding: 0; border: 1px solid alpha(currentColor, 0.15); }
+/* ------------------------------------------------------------------ boxes to type in */
+entry, .search-box { border-radius: 12px; background-color: @df_field; border: 1px solid @df_line; min-height: 34px; }
+entry:focus-within { border-color: @df_accent_text; outline: 2px solid @df_press; outline-offset: 0; }
+.main-search { min-height: 40px; border-radius: 999px; padding: 0 16px; margin: 6px 0; background-color: @df_card; font-size: 1.02em; }
+.main-search > image:first-child { color: @df_muted; margin-right: 6px; }
+row.entry entry, row.entry text, row.spin entry, row.spin spinbutton { background: none; border: none; min-height: 0; outline: none; }
 
-/* 1.2: big labelled buttons */
-.ribbon { padding: 4px 6px; border-bottom: 1px solid alpha(currentColor, 0.07); }
-.ribbon-button {
-  padding: 6px 12px; border-radius: 10px; min-height: 34px; font-weight: 600;
-  transition: background 120ms ease, transform 80ms ease;
-}
-.ribbon-button:hover { background: alpha(@df_b, 0.14); color: @df_b; }
-.ribbon-button:active { transform: scale(0.97); }
-.ribbon-button.destructive-action:hover { background: alpha(@error_color, 0.16); color: @error_color; }
-.ribbon-button:disabled { opacity: 0.4; }
-.ribbon separator { margin: 6px 4px; opacity: 0.5; }
+checkbutton { border-spacing: 8px; }
 
-/* spam marks */
-.spam-chip { font-size: 0.75em; font-weight: 800; padding: 1px 7px; border-radius: 999px; }
-.spam-chip.spam { background: alpha(@error_color, 0.18); color: @error_color; }
-.spam-chip.suspect { background: alpha(@warning_color, 0.22); color: @warning_color; }
-.spam-warning {
-  margin: 10px 14px 0; padding: 12px 14px; border-radius: 14px;
-  background: alpha(@warning_color, 0.14); border: 1px solid alpha(@warning_color, 0.35);
-}
-.spam-warning.spam { background: alpha(@error_color, 0.12); border-color: alpha(@error_color, 0.35); }
-.spam-warning .title { font-weight: 800; }
+/* ------------------------------------------------------------------ the folders */
+overlay-split-view > widget, .sidebar-pane { background: none; box-shadow: none; border: none; }
+.over { background-color: @df_window; border-radius: 0 18px 18px 0; }
+.nav-list { background: none; }
+.nav-list > row { border-radius: 11px; margin: 1px 10px; padding: 0 10px; min-height: 36px; }
+.nav-list > row:hover { background-color: @df_hover; }
+.nav-list > row:active { background-color: @df_press; }
+.nav-list > row:selected { background-color: @df_soft; color: @df_accent_text; font-weight: 700; }
+.nav-list > row:selected:hover { background-color: @df_press; }
+.nav-list > row.heading { min-height: 28px; margin-top: 12px; padding: 0 6px 0 10px; }
+.nav-list > row.heading:hover { background: none; }
+.nav-list > row.mailbox { min-height: 40px; margin-top: 10px; }
+.nav-list > row.mailbox .mailbox-name { font-weight: 800; }
+.nav-list > row.mailbox .mailbox-sub { font-size: 0.82em; color: @df_muted; }
+.nav-list > row.quiet { color: @df_muted; }
+.nav-list > row.drop-here { background-color: @df_soft; box-shadow: inset 0 0 0 2px @df_accent_text; border: none; border-radius: 11px; }
+.depth-1 { margin-left: 16px; }
+.depth-2 { margin-left: 32px; }
+.depth-3 { margin-left: 48px; }
+.count { font-size: 0.86em; font-weight: 700; color: @df_muted; }
+.count.new { color: @df_accent_text; }
+.count.alert { color: @df_on_accent; background-color: @df_bad; border-radius: 999px; padding: 0 7px; }
+.dot { min-width: 9px; min-height: 9px; border-radius: 999px; }
+.chevron { min-width: 24px; min-height: 24px; padding: 2px; border-radius: 999px; }
+.status-line { padding: 6px 12px; margin: 0 10px; border-radius: 11px; font-size: 0.88em; color: @df_muted; font-weight: 500; }
+.status-line:hover { background-color: @df_hover; }
+.status-line.warn { background-color: @df_warn_soft; color: @df_warn; }
+.status-line.bad { background-color: @df_bad_soft; color: @df_bad; }
 
-/* folder column you can drag wider */
-.folders-pane, .sidebar-pane { min-width: 0; }
-.folder-list row { padding-left: 10px; padding-right: 8px; }
-paned.side-split > separator { min-width: 6px; background: transparent; border-right: 1px solid alpha(currentColor, 0.08); }
-paned.side-split > separator:hover { background: alpha(@df_b, 0.25); }
-.ribbon > flowboxchild { padding: 0; border-radius: 10px; }
-.ribbon > flowboxchild:hover, .ribbon > flowboxchild:focus { background: none; outline: none; }
-.ribbon > flowboxchild > separator { min-height: 22px; margin: 6px 4px; }
-menubutton.ribbon-button { padding: 0; }
-menubutton.ribbon-button > button { padding: 6px 12px; border-radius: 10px; min-height: 34px; font-weight: 600; }
-menubutton.ribbon-button > button:hover { background: alpha(@df_b, 0.14); color: @df_b; }
+/* ------------------------------------------------------------------ the list of mail */
+.list-head { padding: 12px 8px 8px 18px; min-height: 42px; }
+.list-foot { padding: 8px 14px; font-size: 0.9em; color: @df_muted; }
+.out-card { padding: 12px 14px; border-radius: 14px; background-color: @df_sunken; border: 1px solid @df_line; }
+.out-card.bad { background-color: @df_bad_soft; border-color: transparent; }
+.out-card.warn { background-color: @df_warn_soft; border-color: transparent; }
+banner > revealer > widget, banner revealer > widget { border-radius: 14px; margin: 0 10px 8px 10px; background-color: @df_soft;
+  color: @df_text; }
+banner.needs-you > revealer > widget, banner.needs-you revealer > widget { background-color: @df_bad_soft; }
+.chips { padding: 0 14px 8px 14px; }
+.chip { border-radius: 999px; padding: 3px 14px; min-height: 24px; font-size: 0.92em; font-weight: 600; background: none;
+  border: 1px solid @df_line; color: @df_muted; }
+.chip:hover { background-color: @df_hover; color: @df_text; }
+.chip:checked { background-color: @df_soft; border-color: transparent; color: @df_accent_text; }
+menubutton.chip-menu { padding: 0; border: none; }
+menubutton.chip-menu > button { border-radius: 999px; padding: 3px 12px; min-height: 24px; font-size: 0.92em; font-weight: 600; background: none;
+  border: 1px solid @df_line; color: @df_muted; }
+menubutton.chip-menu > button:hover { background-color: @df_hover; color: @df_text; }
+menubutton.chip-menu.on > button { background-color: @df_soft; border-color: transparent; color: @df_accent_text; }
+.mail-list { background: none; }
+.mail-list > row { padding: 0; margin: 0; background: none; border-radius: 0; }
+.mail-list > row:hover, .mail-list > row:selected, .mail-list > row:active { background: none; }
+.mail-list .day { padding: 12px 18px 4px 18px; }
+.mail-row { margin: 1px 8px; padding: 9px 12px 9px 6px; border-radius: 13px; }
+.mail-list > row:hover .mail-row { background-color: @df_hover; }
+.mail-list > row:selected .mail-row { background-color: @df_soft; }
+.mail-list > row:focus-visible { outline: none; }
+.mail-list > row:focus-visible .mail-row { outline: 2px solid @df_accent_text; outline-offset: -2px; }
+.mail-row .who { font-weight: 500; }
+.mail-row .about { font-size: 0.96em; }
+.mail-row .bit { font-size: 0.88em; color: @df_muted; }
+.mail-row .when { font-size: 0.82em; color: @df_muted; font-feature-settings: "tnum"; }
+.mail-row.unread .who { font-weight: 800; }
+.mail-row.unread .about { font-weight: 700; }
+.mail-row.unread .when { color: @df_accent_text; font-weight: 700; }
+.new-dot { min-width: 8px; min-height: 8px; border-radius: 999px; background-color: transparent; }
+.unread .new-dot, .new-dot.on { background-color: @df_accent_text; }
+.thread-count { font-size: 0.78em; font-weight: 700; color: @df_muted; border: 1px solid @df_line_strong; border-radius: 7px;
+  padding: 0 5px; }
+.mail-tag { font-size: 0.8em; font-weight: 600; color: @df_muted; }
+.mail-tag .dot { min-width: 7px; min-height: 7px; }
+.mark { color: @df_muted; }
+.mark.star { color: @df_star; }
+.mark.danger { color: @df_bad; }
+.mark.careful { color: @df_warn; }
+.quick-box { margin: -7px -4px -7px 0; }
+.quick { padding: 3px; min-width: 24px; min-height: 24px; border-radius: 9px; }
+.quick:hover { background-color: @df_press; color: @df_accent_text; }
+.quick.danger:hover { background-color: @df_bad_soft; color: @df_bad; }
+.pick check { min-width: 18px; min-height: 18px; border-radius: 6px; }
+.pick check:checked { background-color: @df_accent; color: @df_on_accent; }
+.drag-note { padding: 7px 14px; border-radius: 999px; background-color: @df_accent; color: @df_on_accent; font-weight: 700; }
 
-/* 1.3: read and unread at a glance */
-.message-row { border-radius: 12px; border-left: 4px solid transparent; transition: background 150ms ease; }
-.message-row .sender, .message-row .subject { font-weight: 400; }
-.message-row:not(.unread) .sender { opacity: 0.78; }
-.message-row:not(.unread) .subject { opacity: 0.70; }
-.message-row:not(.unread) .snippet { opacity: 0.50; }
-.message-row.unread {
-  background: alpha(@df_b, 0.09);
-  border-left-color: @df_b;
-}
-.message-row.unread .sender { font-weight: 800; opacity: 1; }
-.message-row.unread .subject { font-weight: 700; opacity: 1; }
-.message-row.unread .snippet { opacity: 0.80; }
-.unread-dot { min-width: 11px; min-height: 11px; }
-.new-chip {
-  font-size: 0.72em; font-weight: 800; padding: 1px 8px; border-radius: 999px;
-  background: @df_b; color: white; letter-spacing: 0.03em;
-}
+/* people */
+.avatar { border-radius: 999px; font-weight: 700; padding: 0; }
+.avatar.s24 { font-size: 10px; }
+.avatar.s28 { font-size: 11px; }
+.avatar.s32 { font-size: 12px; }
+.avatar.s40 { font-size: 14px; }
+.avatar.s44 { font-size: 16px; }
+.avatar.s64 { font-size: 24px; }
 
-/* 1.3: writing window */
-.small-pill { padding: 2px 12px; min-height: 26px; font-weight: 600; }
-.attach-area { padding: 10px 12px; border-radius: 14px; background: alpha(@df_b, 0.06); }
-.attachment-chip { padding: 8px 10px 8px 12px; }
-.size-warning { color: @warning_color; font-weight: 600; }
-.ribbon-button.destructive-action-hover:hover { background: alpha(@error_color, 0.16); color: @error_color; }
-.ribbon-button.suggested-action { padding-left: 18px; padding-right: 18px; }
-.format-bar .format-button { padding: 4px 10px; min-height: 30px; border-radius: 8px; font-weight: 600; }
-.format-bar menubutton.format-button > button { padding: 4px 10px; min-height: 30px; border-radius: 8px; font-weight: 600; }
-.format-bar separator { margin: 4px 4px; opacity: 0.5; }
-.menu-line { padding: 8px 12px; }
+/* ------------------------------------------------------------------ reading */
+.subject { font-size: 1.5em; font-weight: 800; letter-spacing: -0.015em; }
+.msg-head { padding: 4px 20px 10px 20px; }
+.from-name { font-weight: 700; font-size: 1.04em; }
+.fold { padding: 7px 12px; border-radius: 12px; background: none; font-weight: 400; min-height: 0; }
+.fold:hover { background-color: @df_hover; }
+.fold .who { font-weight: 600; }
+.fold-more { color: @df_accent_text; font-weight: 600; padding: 5px 12px; border-radius: 12px; background: none; min-height: 0; }
+.fold-more:hover { background-color: @df_hover; }
+.folds { padding: 2px 10px; }
+.paper { background-color: white; border-radius: 12px; }
+.link-where { font-size: 0.82em; padding: 3px 10px; margin: 6px; border-radius: 8px; background-color: @df_raised; color: @df_text;
+  border: 1px solid @df_line; }
+.quiet-link, button.link-like.quiet-link { color: @df_muted; font-weight: 500; }
+.tile-menu { padding: 0; }
+.tile-menu > button { border-radius: 14px; padding: 12px 18px; min-width: 112px; background-color: @df_sunken; border: 1px solid @df_line; }
+.tile-menu > button:hover { background-color: @df_hover; border-color: @df_line_strong; }
+.badge { font-size: 0.8em; font-weight: 700; padding: 2px 9px; border-radius: 999px; background-color: @df_hover; color: @df_muted; }
+.badge.good { background-color: @df_good_soft; color: @df_good; }
+.badge.warn { background-color: @df_warn_soft; color: @df_warn; }
+.badge.bad { background-color: @df_bad_soft; color: @df_bad; }
+.note { border-radius: 14px; padding: 10px 14px; background-color: @df_sunken; }
+.note.info { background-color: @df_soft; }
+.note.good { background-color: @df_good_soft; }
+.note.warn { background-color: @df_warn_soft; }
+.note.bad { background-color: @df_bad_soft; }
+.note.good > image { color: @df_good; }
+.note.warn > image { color: @df_warn; }
+.note.bad > image { color: @df_bad; }
+.note.info > image { color: @df_accent_text; }
+.note-title { font-weight: 700; }
+.file-card { border-radius: 13px; padding: 0; background-color: @df_sunken; border: 1px solid @df_line; }
+.file-card:hover { border-color: @df_line_strong; }
+.file-card > button { border-radius: 12px; background: none; font-weight: 400; padding: 7px 10px; }
+.file-card > button:hover { background-color: @df_hover; }
+.file-card.risky { border-color: @df_bad; }
+.file-tile { border-radius: 9px; min-width: 36px; min-height: 36px; background-color: @df_hover; color: @df_accent_text; }
+.file-tile.t-red { background-color: rgba(214, 60, 50, 0.14); color: @df_bad; }
+.file-tile.t-green { background-color: @df_good_soft; color: @df_good; }
+.file-tile.t-amber { background-color: @df_warn_soft; color: @df_warn; }
+.find-bar { padding: 4px 8px; }
 
-/* Windows: the message view and editor built on GTK's own text box (no web engine there) */
+/* big friendly pages: nothing open, several picked, first start */
+.art { border-radius: 999px; background-color: @df_soft; color: @df_accent_text; }
+.art.good { background-color: @df_good_soft; color: @df_good; }
+.art.warn { background-color: @df_warn_soft; color: @df_warn; }
+.art.bad { background-color: @df_bad_soft; color: @df_bad; }
+.tile-button { border-radius: 14px; padding: 12px 18px; min-width: 112px; background-color: @df_sunken; border: 1px solid @df_line; }
+.tile-button:hover { background-color: @df_hover; border-color: @df_line_strong; }
+.tile-button.danger:hover { background-color: @df_bad_soft; color: @df_bad; }
+
+/* ------------------------------------------------------------------ writing */
+.compose-line { padding: 5px 14px 5px 20px; border-bottom: 1px solid @df_line; min-height: 34px; }
+.compose-line > .what { color: @df_muted; font-weight: 600; min-width: 62px; }
+.compose-line text, .plain-entry, .plain-entry text { background: none; border: none; outline: none; box-shadow: none; padding: 0;
+  min-height: 30px; }
+.compose-line menubutton.tool > button { padding: 3px 10px; min-height: 26px; }
+.plain-entry:focus-within { outline: none; border: none; }
+text > placeholder { color: @df_muted; opacity: 0.85; font-weight: 400; }
+.subject-entry { font-size: 1.12em; font-weight: 700; }
+.person-chip { border-radius: 999px; padding: 2px 4px 2px 3px; background-color: @df_soft; min-height: 26px; }
+.person-chip:hover { background-color: @df_press; }
+.person-chip:focus { outline: 2px solid @df_accent_text; outline-offset: 0; }
+.person-chip.wrong { background-color: @df_bad_soft; color: @df_bad; }
+.person-chip button { min-width: 18px; min-height: 18px; padding: 2px; border-radius: 999px; background: none; }
+.person-chip button:hover { background-color: @df_press; }
+.avatar.s24 { font-size: 10px; }
+.people-found { background: none; }
+.people-found > row { border-radius: 10px; padding: 5px 14px 5px 7px; }
+.people-found > row:hover { background-color: @df_hover; }
+.people-found > row:selected { background-color: @df_soft; color: inherit; }
+.format-bar { padding: 5px 10px; border-bottom: 1px solid @df_line; }
+.format-bar button, .format-bar menubutton.tool > button { min-width: 20px; min-height: 24px; padding: 3px 8px; border-radius: 9px;
+  font-size: 0.9em; font-weight: 500; }
+.format-bar menubutton.tool { font-size: 1em; }
+.format-bar menubutton.tool > button { font-size: 0.9em; }
+.format-bar button:hover { background-color: @df_hover; }
+.format-bar button:checked { background-color: @df_soft; color: @df_accent_text; }
+.format-bar separator { margin: 5px 4px; }
+.swatch { min-width: 24px; min-height: 24px; padding: 0; border-radius: 999px; border: 1px solid @df_line_strong; }
+.swatch:hover { box-shadow: 0 0 0 2px @df_accent_text; }
+.editor-text { background: none; }
+.file-card.going { padding: 6px 4px 6px 8px; }
+.photo-tile { border-radius: 9px; background-color: @df_hover; }
+.tail { border-top: 1px solid @df_line; background-color: @df_sunken; }
+.drop-here { border-radius: 18px; background-color: alpha(@df_card, 0.94); border: 3px dashed @df_accent_text; }
+
+/* GTK's own text box, where there's no web view (Windows) */
 textview.html-view, textview.html-view text { background: transparent; }
-textview.html-view.paper-light, textview.html-view.paper-light text { color: #1e1e22; }
-textview.html-view.dark, textview.html-view.dark text { color: #e8e8ea; }
-textview.html-view { font-size: 1.04em; }
-textview.native-editor text selection, textview.html-view text selection { background: alpha(#3584e4, 0.35); }
+textview.native-editor, textview.native-editor text { background: transparent; }
+textview text selection { background-color: alpha(@df_accent, 0.32); }
 
-/* 1.4: Appearance swatches */
-.accent-swatch { min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px;
-  box-shadow: inset 0 0 0 1px alpha(black, 0.15); }
-.accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px currentColor; }
-.compact-list .message-row { padding-top: 4px; padding-bottom: 4px; }
+/* ------------------------------------------------------------------ menus and pop-ups */
+popover > contents { border-radius: 16px; padding: 6px; background-color: @df_raised; border: 1px solid @df_line;
+  box-shadow: 0 8px 26px @df_shadow; }
+.menu-list button { border-radius: 10px; padding: 7px 12px 7px 10px; min-height: 22px; background: none; font-weight: 500; }
+.menu-list button:hover, .menu-list button:focus-visible { background-color: @df_hover; }
+.menu-list button:active { background-color: @df_press; }
+.menu-list button.danger { color: @df_bad; }
+.menu-list button.danger:hover { background-color: @df_bad_soft; }
+.menu-list button.on { color: @df_accent_text; font-weight: 700; }
+.menu-list button:disabled { opacity: 0.45; }
+.menu-list .keys { font-size: 0.82em; color: @df_muted; }
+.menu-list .under { font-size: 0.86em; color: @df_muted; font-weight: 400; }
+.menu-list .section-title { padding: 8px 12px 4px 12px; }
+.menu-list separator { margin: 5px 8px; }
+.menu-list button image { color: @df_muted; }
+.menu-list button.danger image { color: @df_bad; }
+.menu-list button.on image { color: @df_accent_text; }
+tooltip { border-radius: 10px; }
+toast { border-radius: 16px; background-color: @df_toast; color: white; padding: 4px 8px; box-shadow: 0 6px 20px @df_shadow; }
+toast button { border-radius: 10px; font-weight: 700; }
+toast button.text-button { background-color: rgba(255, 255, 255, 0.16); color: white; }
+toast button.text-button:hover { background-color: rgba(255, 255, 255, 0.26); }
 
-/* 1.4.0: the arrow on a mailbox card */
-.account-chevron { min-width: 26px; min-height: 26px; border-radius: 99px; opacity: 0.75; }
-.account-chevron:hover { background: alpha(currentColor, 0.10); opacity: 1; }
-
-/* 1.4.0: sender check and risky attachments */
-.sender-badge { font-size: 0.8em; font-weight: 700; padding: 1px 8px; border-radius: 99px; }
-.sender-badge.verified { color: #1a7f45; background: alpha(#2ec27e, 0.16); }
-.sender-badge.unverified { color: #b54708; background: alpha(#f6a623, 0.20); }
-.attachment-chip.risky { box-shadow: inset 0 0 0 2px alpha(#e01b24, 0.55); }
-.attachment-chip .risk-icon { color: #e01b24; }
-.risk-text { color: #c01c28; font-size: 0.9em; margin: 4px 6px 6px 6px; }
-
-/* 1.4.2: on/off buttons are clearly ON: filled in colour with a tick */
-.ribbon-toggle:checked,
-.ribbon-toggle:checked:hover {
-  background-image: linear-gradient(120deg, @df_a, @df_b); color: white;
-  box-shadow: 0 2px 10px alpha(@df_b, 0.45);
-}
-.ribbon-toggle:checked image { color: white; }
-
-/* 1.4.8: light avatars in the message list (one label each, much quicker than a full avatar) */
-.light-avatar { border-radius: 999px; color: white; font-weight: 700; padding: 0; }
-.light-avatar.big { font-size: 15px; }
-.light-avatar.small { font-size: 12px; }
-.light-avatar.avatar-c1 { background-color: #3584e4; }
-.light-avatar.avatar-c2 { background-color: #2190a4; }
-.light-avatar.avatar-c3 { background-color: #3a944a; }
-.light-avatar.avatar-c4 { background-color: #c88800; color: #241f31; }
-.light-avatar.avatar-c5 { background-color: #ed5b00; }
-.light-avatar.avatar-c6 { background-color: #e62d42; }
-.light-avatar.avatar-c7 { background-color: #d56199; }
-.light-avatar.avatar-c8 { background-color: #9141ac; }
-.light-avatar.avatar-c9 { background-color: #6f8396; }
-.light-avatar.avatar-c10 { background-color: #865e3c; }
-.light-avatar.avatar-c11 { background-color: #6a4ff0; }
-.light-avatar.avatar-c12 { background-color: #1c71d8; }
-.light-avatar.avatar-c13 { background-color: #26a269; }
-.light-avatar.avatar-c14 { background-color: #b03fd6; }
-
-/* 1.6.0: the big main menu */
-popover.main-menu > contents { padding: 10px; border-radius: 18px; }
-.menu-head { font-size: 0.8em; font-weight: 800; letter-spacing: 0.06em; opacity: 0.6; margin: 6px 10px 4px; }
-.menu-row { padding: 8px 10px; border-radius: 12px; min-height: 44px; transition: background 120ms ease; }
-.menu-row:hover, .menu-row:focus-visible { background: alpha(@df_b, 0.12); }
-.menu-row:active { transform: scale(0.99); }
-.menu-tile { min-width: 36px; min-height: 36px; border-radius: 11px; color: white; }
-.menu-tile image { color: white; -gtk-icon-size: 18px; }
-.tile-blue { background-image: linear-gradient(135deg, #4fa3ff, #2a6fe0); box-shadow: 0 3px 10px alpha(#2a6fe0, 0.35); }
-.tile-purple { background-image: linear-gradient(135deg, #8a6cff, #5a3fe0); box-shadow: 0 3px 10px alpha(#5a3fe0, 0.35); }
-.tile-red { background-image: linear-gradient(135deg, #ff6b6b, #d6283a); box-shadow: 0 3px 10px alpha(#d6283a, 0.35); }
-.tile-gray { background-image: linear-gradient(135deg, #8d99a8, #5b6676); box-shadow: 0 3px 10px alpha(#5b6676, 0.30); }
-.tile-green { background-image: linear-gradient(135deg, #3ed38a, #16a05c); box-shadow: 0 3px 10px alpha(#16a05c, 0.35); }
-.tile-orange { background-image: linear-gradient(135deg, #ffb04a, #e8751a); box-shadow: 0 3px 10px alpha(#e8751a, 0.35); }
-.tile-teal { background-image: linear-gradient(135deg, #3dd6d0, #1a93a8); box-shadow: 0 3px 10px alpha(#1a93a8, 0.35); }
-.tile-pink { background-image: linear-gradient(135deg, #ff7ac6, #c13f9a); box-shadow: 0 3px 10px alpha(#c13f9a, 0.35); }
-.tile-dark { background-image: linear-gradient(135deg, #5d5d66, #2e2e35); }
-.menu-title { font-weight: 700; font-size: 1.05em; }
-.menu-sub { font-size: 0.88em; opacity: 0.65; }
-.menu-keys { font-size: 0.82em; font-weight: 700; opacity: 0.55; padding: 2px 8px; border-radius: 8px;
-  background: alpha(currentColor, 0.07); }
-.menu-quit .menu-title { color: @error_color; }
-.menu-button > button { min-width: 40px; min-height: 40px; border-radius: 12px; }
-.menu-button > button:hover { background: alpha(@df_b, 0.14); color: @df_b; }
-
-/* 1.6.0: above the mail list */
-.list-title { font-weight: 800; font-size: 1.08em; }
-.check-mail-button {
-  background-image: linear-gradient(120deg, @df_a, @df_b 60%, @df_c); color: white; font-weight: 700;
-  border-radius: 12px; padding: 4px 14px; min-height: 34px; box-shadow: 0 3px 12px alpha(@df_b, 0.40);
-}
-.check-mail-button label, .check-mail-button image { color: white; }
-.check-mail-button:hover { box-shadow: 0 5px 18px alpha(@df_c, 0.55); }
-.check-mail-button:disabled { opacity: 0.6; }
-entry.big-search, .big-search {
-  min-height: 42px; border-radius: 14px; font-size: 1.04em; padding-left: 12px;
-  background: alpha(currentColor, 0.06); border: 1px solid alpha(currentColor, 0.08);
-}
-.big-search:focus-within { border-color: alpha(@df_b, 0.6); box-shadow: 0 0 0 3px alpha(@df_b, 0.18); }
-.filter-chips .filter-chip { min-height: 32px; padding: 2px 14px; font-size: 0.95em; }
-.list-tools .ribbon-button { min-height: 32px; padding: 4px 10px; }
-
-/* 1.6.0: picture over word on the reader toolbar */
-.ribbon-button.stacked { padding: 5px 6px; min-width: 52px; min-height: 50px; border-radius: 12px; }
-.ribbon-button.stacked label { font-size: 0.84em; font-weight: 700; }
-.ribbon-button.stacked image { -gtk-icon-size: 20px; }
-menubutton.ribbon-button.stacked > button { padding: 5px 6px; min-width: 52px; min-height: 50px; border-radius: 12px; }
-.ribbon.pictures-only .ribbon-button.stacked,
-.ribbon.pictures-only menubutton.ribbon-button.stacked > button { min-width: 40px; min-height: 40px; padding: 4px 8px; }
-menubutton.ribbon-button.stacked > button label { font-size: 0.84em; font-weight: 700; }
-
-/* 1.6.0: nothing open yet */
-.empty-hint { font-size: 1.05em; }
-
-/* 1.6.0: Settings, bigger and easier to read */
-.dfm-settings row { min-height: 56px; }
-.dfm-settings row .title { font-size: 1.04em; font-weight: 600; }
-.dfm-settings preferencesgroup > box > label.heading { font-size: 1.1em; font-weight: 800; color: @df_b; }
-.dfm-settings viewswitcher button { min-height: 44px; padding: 4px 2px; border-radius: 12px; }
-.dfm-settings viewswitcher button > stack > box.wide { border-spacing: 6px; }
-.dfm-settings viewswitcher button:checked {
-  background-image: linear-gradient(120deg, alpha(@df_a, 0.20), alpha(@df_b, 0.22));
-  color: @df_b;
-}
-
-/* 1.7.0: Bring over from Evolution */
-button.evo-pill {
-  background-image: linear-gradient(135deg, #ff9a3c, #e66100);
-  color: white;
-  font-weight: 700;
-  box-shadow: 0 4px 14px alpha(#e66100, 0.35);
-}
-button.evo-pill:hover { background-image: linear-gradient(135deg, #ffad5c, #f06f10); }
-.evo-import row.evo-note { background: alpha(@accent_bg_color, 0.06); }
-.evo-import row.evo-note .subtitle { opacity: 0.9; }
-.evo-done-tick {
-  color: white;
-  background-image: linear-gradient(135deg, #3ad07a, #1a9e57);
-  border-radius: 999px;
-  padding: 14px;
-  box-shadow: 0 6px 20px alpha(#26a269, 0.4);
-}
-.evo-done-text { font-size: 1.1em; font-weight: 600; }
+/* ------------------------------------------------------------------ settings and dialogs */
+.settings-nav > row { min-height: 44px; }
+.nav-tile { border-radius: 10px; min-width: max(30px, 1.45em); min-height: max(30px, 1.45em); background-color: @df_hover; color: @df_accent_text; }
+row.found-row { background-color: @df_soft; box-shadow: inset 0 0 0 2px @df_accent_text; }
+.boxed-list button.tool.flat { color: @df_accent_text; }
+preferencesgroup button.tool.flat.danger, .boxed-list button.tool.flat.danger { color: @df_bad; }
+row.expander list.nested, row.expander list.nested > row { background-color: @df_sunken; }
+.settings-nav > row:selected .nav-tile { background-color: @df_accent; color: @df_on_accent; }
+list.boxed-list, .boxed-list, .card { border-radius: 16px; background-color: @card_bg_color; border: 1px solid @df_line; box-shadow: none; }
+list.boxed-list > row:first-child { border-top-left-radius: 15px; border-top-right-radius: 15px; }
+list.boxed-list > row:last-child { border-bottom-left-radius: 15px; border-bottom-right-radius: 15px; }
+list.boxed-list > row { min-height: 52px; }
+row label.title, .row-title { font-weight: 600; }
+row label.subtitle { color: @df_muted; opacity: 1; font-weight: 400; }
+.provider .dim, .look-card .dim { font-weight: 400; }
+preferencesgroup > box > box.header label.heading, preferencesgroup > box > label.heading { font-weight: 800; font-size: 1.06em; }
+.accent-pick { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; border: 3px solid @df_card; }
+.accent-pick:checked { box-shadow: 0 0 0 2px @df_text; }
+.look-card { border-radius: 14px; padding: 8px; background: none; border: 2px solid @df_line; }
+.look-card:hover { border-color: @df_line_strong; }
+.look-card:checked { border-color: @df_accent; background-color: @df_soft; }
+.provider { border-radius: 14px; padding: 12px 14px; background-color: @df_card; border: 1px solid @df_line; }
+.provider:hover { border-color: @df_accent_text; background-color: @df_hover; }
+.provider-mark { border-radius: 11px; min-width: 38px; min-height: 38px; color: white; font-weight: 800; }
+.provider-mark.letter { font-size: 18px; }
+.step-done { color: @df_good; }
+.key-cap { font-size: 0.86em; font-weight: 700; padding: 3px 9px; border-radius: 8px; background-color: @df_card;
+  border: 1px solid @df_line_strong; border-bottom-width: 2px; }
+.mono { font-family: monospace; font-size: 0.92em; }
+.whats-new-art { border-radius: 18px; padding: 18px 20px; background-image: linear-gradient(120deg, @df_a, @df_b 58%, @df_c); color: white; }
+.logo-glow { border-radius: 999px; }
+.drag-edge { min-width: 7px; background: none; }
+.drag-edge:hover { background-color: @df_press; border-radius: 999px; }
+paned > separator { background: none; min-width: 10px; min-height: 10px; border: none; box-shadow: none; }
+paned > separator:hover { background-color: @df_press; border-radius: 999px; }
+progressbar > trough { border-radius: 999px; min-height: 6px; background-color: @df_hover; }
+progressbar > trough > progress { border-radius: 999px; min-height: 6px; background-color: @df_accent; }

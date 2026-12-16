@@ -1,5 +1,5 @@
 Name:           dadsfam-mail
-Version:        1.7.0
+Version:        2.0.0
 Release:        1%{?dist}
 Summary:        All your mailboxes in one place
 License:        GPL-3.0-or-later
@@ -7,17 +7,19 @@ URL:            https://github.com/DadsFam/dadsfam-mail
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 
-Requires:       python3 >= 3.10
+Requires:       python3 >= 3.13
 Requires:       python3-gobject
-Requires:       gtk4
-Requires:       libadwaita
+Requires:       gtk4 >= 4.16
+Requires:       libadwaita >= 1.6
 Requires:       libsecret
 Requires:       webkitgtk6.0
 Recommends:     gnome-keyring
 
 %description
 DadsFam Mail is a private desktop email app for several mailboxes at once,
-with one inbox for all of them. Passwords live in the GNOME keyring.
+with one inbox for all of them. It has big, clearly labelled buttons, search
+that looks in all your mail, rules, spam and scam checks, Undo, sending later
+and reminders. Passwords live in the desktop's keyring.
 
 %prep
 %autosetup
@@ -29,6 +31,12 @@ mkdir -p %{buildroot}%{_datadir}/%{name} %{buildroot}%{_bindir} \
   %{buildroot}%{_datadir}/applications %{buildroot}%{_datadir}/icons/hicolor/scalable/apps \
   %{buildroot}%{_metainfodir}
 cp -r dadsfam_mail %{buildroot}%{_datadir}/%{name}/
+find %{buildroot}%{_datadir}/%{name} -name __pycache__ -prune -exec rm -rf {} +
+# Nobody may write in that folder later, so Python would prepare every file again at each start. This does it once, for
+# Fedora's own Python and, when they are here, the ones of older versions.
+for py in python3 python3.14 python3.13; do
+  command -v $py >/dev/null && $py -m compileall -q --invalidation-mode checked-hash -s %{buildroot} -p / %{buildroot}%{_datadir}/%{name}
+done
 sed "s|@APPDIR@|%{_datadir}/%{name}|" data/dadsfam-mail > %{buildroot}%{_bindir}/dadsfam-mail
 chmod 755 %{buildroot}%{_bindir}/dadsfam-mail
 install -m 644 data/za.co.dadsfam.Mail.desktop %{buildroot}%{_datadir}/applications/
@@ -44,6 +52,21 @@ install -m 644 data/za.co.dadsfam.Mail.metainfo.xml %{buildroot}%{_metainfodir}/
 %{_metainfodir}/za.co.dadsfam.Mail.metainfo.xml
 
 %changelog
+* Wed Dec 16 2026 DadsFam - 2.0.0-1
+- New look: one main colour for the whole app (light, dark and high contrast), own icons, every button with its word
+- New mail engine: moving, deleting and marking happen at once and are kept until the server has them; new mail shows up
+  as it arrives (IMAP IDLE); each mailbox has its own connections, so a slow check never holds up reading
+- Outbox: every message is kept on the computer until the server took it and is never sent twice by itself; stop it, send it now or send it later
+- Undo for moving, deleting, archiving and junk; reminders; conversations; answers to invitations; Unsubscribe
+- Search in all mail, also inside messages, on this computer and on the server
+- Writing: names appear while typing, wrong addresses and forgotten files are pointed out, photos made lighter, saved replies,
+  signatures with a logo, extra addresses; replies and forwards keep the look of the original
+- Reading: newsletters are drawn the way they were made on Windows too; pages in mail can't open the web browser by themselves;
+  forged "verified" marks no longer count
+- Settings with one search box, quiet time, and a setting for email addresses on web pages
+- A damaged settings file is replaced by the last good copy
+- Needs Python 3.13 or newer; starts faster, because its files come prepared
+
 * Tue Dec 15 2026 DadsFam - 1.7.0-1
 - Bring mailboxes, rules (filters) and signatures over from Evolution
 - One-click updates on Windows

@@ -1,1 +1,6 @@
-Symbolic icons not starting with dfm- are copies from the Adwaita icon theme (GNOME project, CC-BY-SA 3.0 / LGPL-3.0), bundled so the app looks right on Fedora releases whose Adwaita no longer ships them.
+dfm-*-symbolic.svg       DadsFam's own icons, made by tools/make_icons.py from art/glyphs.py. The same family as DadsFam
+                         Browser's. Change the drawing there and run the tool; don't change these files by hand.
+                         They follow the app's licence.
+
+The other *-symbolic.svg Copies from the Adwaita icon theme (GNOME project, CC-BY-SA 3.0 / LGPL-3.0). GTK's own parts ask
+                         for these by name, and not every computer has them.

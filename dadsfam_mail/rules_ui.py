@@ -1,243 +1,45 @@
-"""The rules wizard: “When a new message arrives that … then …”, like Outlook and Gmail."""
+"""Rules: the page in Settings, and the window where you make one."""
 import re
 
-from gi.repository import Adw, Gdk, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, GLib, Gtk
 
+from . import folders as F
 from . import rules as R
-from .sidebar import FOLDER_NAMES
-from .ui_util import esc, label
+from .setrows import Part, button
+from .widgets import (Avatar, Item, Note, WrapBox, box, empty, icon, menu_button, name_it, picture_button, spinner, text)
+
+RECENT, LAST = "recent_rule_folders", "rule_last_account"
 
 
+# ---------------------------------------------------------------- folders for a rule
 def folder_label(app, account_id, path):
     f = app.store.folder(account_id, path) if account_id else None
-    if not f:
-        return path
-    return FOLDER_NAMES.get(f["special"], f["path"].split(f["delim"])[-1] if f["delim"] else f["path"])
-
-
-def folder_choices(app, account_id):
-    """[(shown name, value to save)] for the folder picker."""
-    return [(c["name"], c["value"]) for c in folder_entries(app, account_id)]
+    return F.place(f) if f else path
 
 
 def folder_entries(app, account_id):
-    """Every folder a rule can move mail to, as dicts with the name, the value to save, the full path
-    and which mailboxes have it. For a rule on all mailboxes the value is the folder's own name, so it
-    works in each mailbox that has (or gets) a folder by that name."""
-    out, by_value = [], {}
-    accounts = [account_id] if account_id else [a.id for a in app.config.accounts if a.enabled]
-    for aid in accounts:
-        acc = app.config.account(aid)
-        title = acc.title if acc else aid
-        for f in sorted(app.store.folders(aid), key=lambda f: f["path"].lower()):
-            if not f["selectable"] or f["special"] in ("inbox", "trash", "junk", "drafts", "sent", "all"):
+    """Every folder a rule can use: dicts with name, value (what the rule keeps), place and the mailboxes that have it.
+    A rule for every mailbox keeps the folder's own name, so it works in each of them."""
+    out, seen = [], {}
+    for a in [a for a in app.config.accounts if a.enabled and (not account_id or a.id == account_id)]:
+        for f in sorted(app.store.folders(a.id), key=lambda f: f["path"].lower()):
+            if not f["selectable"] or f["special"] in ("inbox", "trash", "junk", "drafts", "sent", "all", "starred"):
                 continue
-            leaf = f["path"].split(f["delim"])[-1] if f["delim"] else f["path"]
-            shown = FOLDER_NAMES.get(f["special"], leaf)
-            value = f["path"] if account_id else leaf
-            path = f["path"].replace(f["delim"], " › ") if f["delim"] else f["path"]
-            e = by_value.get(value.lower())
-            if e is not None:
-                if title not in e["mailboxes"]:
-                    e["mailboxes"].append(title)
-                    e["accounts"].append((aid, f["path"]))
-                continue
-            e = {"name": shown, "value": value, "path": path, "mailboxes": [title], "accounts": [(aid, f["path"])]}
-            by_value[value.lower()] = e
-            out.append(e)
+            value = f["path"] if account_id else (f["path"].split(f["delim"])[-1] if f["delim"] else f["path"])
+            e = seen.get(value.lower())
+            if e is None:
+                e = seen[value.lower()] = {"name": F.name(f), "value": value, "place": F.place(f), "where": []}
+                out.append(e)
+            if not any(x == a.id for x, _t, _p in e["where"]):
+                e["where"].append((a.id, a.title, f["path"]))
     return out
 
 
-RECENT_KEY = "recent_rule_folders"
-
-
-def recent_folders(app, account_id):
-    return [r["value"] for r in (app.config.get(RECENT_KEY) or [])
-            if isinstance(r, dict) and r.get("account", "") == (account_id or "")]
-
-
 def remember_folder(app, account_id, value):
-    if not value:
-        return
-    old = [r for r in (app.config.get(RECENT_KEY) or []) if isinstance(r, dict)
-           and not (r.get("account", "") == (account_id or "") and r.get("value", "").lower() == value.lower())]
-    app.config.set(RECENT_KEY, ([{"account": account_id or "", "value": value}] + old)[:20])
-
-
-def _matches(query, *texts):
-    hay = " ".join(t for t in texts if t).lower()
-    return all(w in hay for w in query.lower().split())
-
-
-class FolderPicker(Gtk.Button):
-    """One big button showing the folder; pressing it opens a list you can search by typing.
-    Recent folders come first, each shows which mailbox it is in, and a folder that doesn't exist
-    yet can be made by typing its name."""
-
-    def __init__(self, dialog, value=""):
-        super().__init__(hexpand=True, tooltip_text="Choose the folder to move the mail to")
-        self.dialog = dialog
-        self._value = value or ""
-        self.add_css_class("folder-picker")
-        box = Gtk.Box(spacing=8)
-        box.append(Gtk.Image(icon_name="folder-symbolic"))
-        self.lbl = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-        box.append(self.lbl)
-        box.append(Gtk.Image(icon_name="pan-down-symbolic"))
-        self.set_child(box)
-        self.connect("clicked", lambda *_: self.open())
-        self._show()
-
-    # same calls as the text box this replaces
-    def get_text(self):
-        return self._value
-
-    def set_text(self, value):
-        self._value = (value or "").strip()
-        self._show()
-        self.dialog.changed()
-
-    def _show(self):
-        if not self._value:
-            self.lbl.set_label("Choose a folder…")
-            self.lbl.add_css_class("dim-label")
-            return
-        self.lbl.remove_css_class("dim-label")
-        aid = self.dialog.account_id() if hasattr(self.dialog, "acc_row") else ""
-        name = folder_label(self.dialog.app, aid, self._value) if aid else self._value
-        self.lbl.set_label(name)
-
-    def open(self):
-        app, aid = self.dialog.app, self.dialog.account_id()
-        entries = folder_entries(app, aid)
-        recent = recent_folders(app, aid)
-        rank = {v.lower(): i for i, v in enumerate(recent)}
-        entries.sort(key=lambda e: (rank.get(e["value"].lower(), 999), e["path"].lower()))
-        pop = Gtk.Popover(position=Gtk.PositionType.BOTTOM)
-        pop.set_parent(self)
-        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8, margin_bottom=8,
-                        margin_start=8, margin_end=8, width_request=440)
-        search = Gtk.SearchEntry(placeholder_text="Type part of the folder name…")
-        outer.append(search)
-        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=True)
-        lst.add_css_class("boxed-list")
-        new_row = Adw.ActionRow(activatable=True)
-        new_row.add_prefix(Gtk.Image(icon_name="folder-new-symbolic"))
-        new_row.set_visible(False)
-        new_row._value = None
-        lst.append(new_row)
-        rows = []
-        header_recent = None
-        for e in entries:
-            if header_recent is None and e["value"].lower() in rank:
-                header_recent = True
-            row = Adw.ActionRow(title=esc(e["name"]), activatable=True)
-            where = ", ".join(e["mailboxes"])
-            sub = e["path"] if e["path"] != e["name"] else ""
-            row.set_subtitle(esc(f"{sub}  ·  {where}" if sub else where))
-            row.add_prefix(Gtk.Image(icon_name="document-open-recent-symbolic" if e["value"].lower() in rank
-                                     else "folder-symbolic"))
-            if e["value"].lower() == self._value.lower():
-                row.add_suffix(Gtk.Image(icon_name="object-select-symbolic"))
-            row._value = e["value"]
-            row._entry = e
-            rows.append(row)
-            lst.append(row)
-        empty = label("No folder has that name yet.", css=("dim-label",))
-        empty.set_visible(False)
-        sc = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=380, min_content_height=120,
-                                hscrollbar_policy=Gtk.PolicyType.NEVER)
-        sc.set_child(lst)
-        outer.append(sc)
-        outer.append(empty)
-        hint = label("Recent folders are at the top. A folder that doesn't exist yet is made the first time "
-                     "the rule moves mail.", css=("dim-label", "caption"), wrap=True)
-        outer.append(hint)
-        pop.set_child(outer)
-
-        order = {id(r): i for i, r in enumerate(rows)}
-
-        def score(r):
-            q = search.get_text().strip().lower()
-            if not q or not hasattr(r, "_entry"):
-                return 0
-            name = r._entry["name"].lower()
-            if name.startswith(q):
-                return 1
-            words = re.split(r"[\s›/._-]+", f"{name} {r._entry['path'].lower()}")
-            if all(any(w.startswith(qw) for w in words) for qw in q.split()):
-                return 2
-            return 3
-
-        def sort(a, b):
-            if a is new_row or b is new_row:     # "make a new folder" goes under the folders that match
-                return 1 if a is new_row else -1
-            ka, kb = (score(a), order.get(id(a), 0)), (score(b), order.get(id(b), 0))
-            return (ka > kb) - (ka < kb)
-
-        lst.set_sort_func(sort)
-
-        def refilter(*_):
-            q = search.get_text().strip()
-            lst.invalidate_sort()
-            shown = 0
-            for r in rows:
-                e = r._entry
-                ok = not q or _matches(q, e["name"], e["path"], " ".join(e["mailboxes"]))
-                r.set_visible(ok)
-                shown += ok
-            exact = any(r._entry["value"].lower() == q.lower() or r._entry["name"].lower() == q.lower()
-                        for r in rows) if q else True
-            new_row.set_visible(bool(q) and not exact)
-            if q and not exact:
-                new_row.set_title(esc(f"Make a new folder called “{q}”"))
-                new_row.set_subtitle("It is made the first time this rule moves mail")
-                new_row._value = q
-            empty.set_visible(shown == 0 and not q)
-
-        def pick(_lst, row):
-            v = getattr(row, "_value", None)
-            if not v:
-                return
-            e = getattr(row, "_entry", None)
-            where = aid
-            if (not aid and e and len(e["accounts"]) == 1 and hasattr(self.dialog, "narrow_to")
-                    and self.dialog.narrow_to(e["accounts"][0][0])):
-                where, v = e["accounts"][0]       # the folder is in one mailbox only: the rule goes there
-            self.set_text(v)
-            remember_folder(app, where, v)
-            pop.popdown()
-
-        def first_visible():
-            if new_row.get_visible() and not any(r.get_visible() for r in rows):
-                return new_row
-            shown = sorted((r for r in rows if r.get_visible()), key=lambda r: (score(r), order[id(r)]))
-            return shown[0] if shown else (new_row if new_row.get_visible() else None)
-
-        def on_enter(*_):
-            r = first_visible()
-            if r is not None:
-                pick(lst, r)
-
-        def on_key(_c, keyval, *_):
-            if keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
-                r = first_visible()
-                if r is not None:
-                    r.grab_focus()
-                    return True
-            return False
-
-        search.connect("search-changed", refilter)
-        search.connect("activate", on_enter)
-        keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", on_key)
-        search.add_controller(keys)
-        lst.connect("row-activated", pick)
-        self._pop, self._search, self._rows, self._new_row = pop, search, rows, new_row
-        refilter()
-        pop.popup()
-        search.grab_focus()
+    if value:
+        old = [r for r in (app.config.get(RECENT) or []) if isinstance(r, dict)
+               and not (r.get("account", "") == (account_id or "") and r.get("value", "").lower() == value.lower())]
+        app.config.set(RECENT, ([{"account": account_id or "", "value": value}] + old)[:20])
 
 
 def describe(rule, app):
@@ -246,368 +48,583 @@ def describe(rule, app):
                       account_title=acc.title if acc else None)
 
 
-class _ConditionRow(Gtk.Box):
-    def __init__(self, dialog, cond):
-        super().__init__(spacing=6, margin_top=6, margin_bottom=6, margin_start=12, margin_end=6)
-        self.dialog = dialog
-        self.field = Gtk.DropDown.new_from_strings([t for _, t in R.FIELDS])
-        keys = [k for k, _ in R.FIELDS]
-        self.field.set_selected(keys.index(cond.get("field")) if cond.get("field") in keys else 0)
-        self.field.set_tooltip_text("Which part of the message to look at")
-        self.op = Gtk.DropDown.new_from_strings([t for _, t in R.OPS])
-        okeys = [k for k, _ in R.OPS]
-        self.op.set_selected(okeys.index(cond.get("op")) if cond.get("op") in okeys else 0)
-        self.entry = Gtk.Entry(text=cond.get("value") or "", hexpand=True,
-                               placeholder_text="type a word, a name or an address")
-        self.header = Gtk.Entry(text=cond.get("header") or "", width_chars=10,
-                                placeholder_text="header, like List-Id",
-                                tooltip_text="The name of the header line, like List-Id or X-Spam-Flag")
-        rm = Gtk.Button(tooltip_text="Remove this condition", valign=Gtk.Align.CENTER)
-        rm.set_child(Adw.ButtonContent(icon_name="list-remove-symbolic", label="Remove"))
-        rm.add_css_class("flat")
-        rm.connect("clicked", lambda *_: dialog.remove_condition(self))
-        for w in (self.field, self.header, self.op, self.entry, rm):
-            self.append(w)
-        self.header.connect("changed", lambda *_: dialog.changed())
-        self.field.connect("notify::selected", lambda *_: self._sync())
-        self.op.connect("notify::selected", lambda *_: dialog.changed())
-        self.entry.connect("changed", lambda *_: dialog.changed())
-        self._sync(first=True)
+class FolderButton(Gtk.MenuButton):
+    """Shows the folder; pressing it opens a list you can search by typing. A folder that isn't there yet is made
+    the first time the rule needs it."""
 
-    def _sync(self, first=False):
-        fld = self.value()["field"]
-        flag = fld in R.FLAG_FIELDS
+    def __init__(self, dialog, value=""):
+        super().__init__(hexpand=True, tooltip_text="Pick the folder", popover=Gtk.Popover(has_arrow=False))
+        self.dialog, self.value = dialog, value or ""
+        self.words = text("", cut=True, expand=True)
+        self.set_child(box(icon("folder", 17), self.words, icon("chevron-down", 13), gap=9))
+        self.set_create_popup_func(lambda *_: self._fill())
+        self.show_value()
+
+    def show_value(self):
+        aid = self.dialog.account_id()
+        self.words.set_label((folder_label(self.dialog.app, aid, self.value) if aid else self.value) or "Pick a folder")
+        (self.words.remove_css_class if self.value else self.words.add_css_class)("dim")
+
+    def pick(self, value, where=()):
+        aid = self.dialog.account_id()
+        if not aid and len(where) == 1 and self.dialog.narrow_to(where[0][0]):
+            aid, value = where[0][0], where[0][2]          # only one mailbox has it, so the rule is for that one
+        self.value = value
+        remember_folder(self.dialog.app, aid, value)
+        self.popdown()
+        self.show_value()
+        self.dialog.changed()
+
+    def _fill(self):
+        app, aid = self.dialog.app, self.dialog.account_id()
+        recent = [r["value"].lower() for r in (app.config.get(RECENT) or []) if isinstance(r, dict) and r.get("account", "") == aid]
+        entries = sorted(folder_entries(app, aid), key=lambda e: (recent.index(e["value"].lower()) if e["value"].lower() in recent else 99,
+                                                                  e["place"].lower()))
+        find = Gtk.SearchEntry(placeholder_text="Find a folder, or type a new name", margin_start=4, margin_end=4, margin_top=4)
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("nav-list")
+        rows = []
+        many = sum(1 for a in app.config.accounts if a.enabled) > 1
+        for e in entries:
+            under = ", ".join(t for _a, t, _p in e["where"]) if many and not aid else ""
+            place = e["place"] if e["place"] != e["name"] else ""
+            row = Gtk.ListBoxRow(child=box(icon("history" if e["value"].lower() in recent else "folder", 17),
+                                           box(text(e["name"], cut=True), text("  ·  ".join(x for x in (place, under) if x), ("dim", "small"), cut=True)
+                                               if place or under else None, vertical=True, hexpand=True, valign=Gtk.Align.CENTER, margin_top=3, margin_bottom=3),
+                                           icon("check", 15, "accent-text") if e["value"].lower() == self.value.lower() else None, gap=11))
+            row.entry = e
+            row.words = f"{e['name']} {e['place']} {under}".lower()
+            rows.append(row)
+            lst.append(row)
+        new_words = text("", cut=True, expand=True)
+        new = Gtk.ListBoxRow(child=box(icon("folder-add", 17), new_words, gap=11))
+        new.entry = None
+        lst.append(new)
+
+        def typed():
+            return find.get_text().strip()
+
+        def shows(r):
+            q = typed().lower()
+            if r is new:
+                return bool(q) and not any(x.entry["name"].lower() == q or x.entry["value"].lower() == q for x in rows)
+            return all(w in r.words for w in q.split())
+
+        def rank(r):
+            q = typed().lower()
+            if r is new:
+                return 9
+            return 0 if not q or r.entry["name"].lower().startswith(q) else 1
+
+        def again(*_):
+            new_words.set_label(f"Make a new folder called “{typed()}”")
+            lst.invalidate_filter()
+            lst.invalidate_sort()
+
+        def go(_l, row):
+            self.pick(row.entry["value"] if row.entry else typed(), row.entry["where"] if row.entry else ())
+
+        def first(*_):
+            hits = sorted((r for r in rows + [new] if shows(r)), key=rank)
+            if hits:
+                go(lst, hits[0])
+        order = {r: i for i, r in enumerate(rows + [new])}
+        lst.set_filter_func(shows)
+        lst.set_sort_func(lambda a, b: ((rank(a), order[a]) > (rank(b), order[b])) - ((rank(a), order[a]) < (rank(b), order[b])))
+        lst.connect("row-activated", go)
+        lst.set_placeholder(text("No folders yet. Type a name to make one.", "dim", xalign=0.5, wrap=True))
+        find.connect("search-changed", again)
+        find.connect("activate", first)
+        down = Gtk.EventControllerKey()
+        down.connect("key-pressed", lambda _c, k, *_: k == Gdk.KEY_Down and lst.child_focus(Gtk.DirectionType.TAB_FORWARD))
+        find.add_controller(down)
+        again()
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=330, child=lst)
+        pop = self.get_popover()
+        pop.set_child(box(find, sc, vertical=True, gap=6, width_request=330))
+        self._find, self._list, self._rows = find, lst, rows
+        GLib.idle_add(lambda: (find.grab_focus(), False)[1])
+
+
+# ---------------------------------------------------------------- the lines of a rule
+def drop(choices, value, tip, run):
+    d = Gtk.DropDown.new_from_strings([words for _k, words in choices])
+    d.keys = [k for k, _w in choices]
+    d.set_selected(d.keys.index(value) if value in d.keys else 0)
+    d.set_tooltip_text(tip)
+    d.set_valign(Gtk.Align.CENTER)
+    d.value = lambda: d.keys[d.get_selected()]
+    d.connect("notify::selected", lambda *_: run())
+    return d
+
+
+class Condition(Gtk.Box):
+    def __init__(self, dialog, cond):
+        super().__init__(margin_top=9, margin_bottom=9, margin_start=12, margin_end=8)
+        self.dialog = dialog
+        self.field = drop(R.FIELDS, cond.get("field"), "What to look at", self._shape)
+        self.op = drop(R.OPS, cond.get("op"), "How to look", dialog.changed)
+        self.header = Gtk.Entry(text=cond.get("header") or "", width_chars=12, placeholder_text="List-Id", tooltip_text="The name of the line, like List-Id",
+                                valign=Gtk.Align.CENTER)
+        self.entry = Gtk.Entry(text=cond.get("value") or "", hexpand=True, width_chars=16, valign=Gtk.Align.CENTER)
+        self.away = picture_button("close", "Take this line away", lambda: dialog.remove(self), size=15)
+        self.away.set_valign(Gtk.Align.CENTER)
+        row = WrapBox(gap=8, row_gap=7, fill_last=True, hexpand=True)
+        for w in (self.field, self.header, self.op, self.entry):
+            row.append(w)
+        self.append(row)
+        self.append(self.away)
+        self.header.connect("changed", lambda *_: dialog.changed())
+        self.entry.connect("changed", lambda *_: dialog.changed())
+        self._shape(first=True)
+
+    def _shape(self, first=False):
+        f = self.field.value()
+        flag = f in R.FLAG_FIELDS
         self.op.set_visible(not flag)
         self.entry.set_visible(not flag)
-        self.header.set_visible(fld == "header")
-        self.entry.set_placeholder_text("leave empty for “the line is there”" if fld == "header"
-                                        else "type a word, a name or an address")
+        self.header.set_visible(f == "header")
+        self.entry.set_placeholder_text({"header": "Empty means: the line is there", "from": "A name or an address", "to": "A name or an address",
+                                         "people": "A name or an address", "from_domain": "takealot.com"}.get(f, "A word or a few words"))
+        name_it(self.entry, "What to look for")
         if not first:
             self.dialog.changed()
 
+    def set(self, cond):
+        self.field.set_selected(self.field.keys.index(cond["field"]))
+        self.op.set_selected(self.op.keys.index(cond.get("op", "contains")))
+        self.header.set_text(cond.get("header", ""))
+        self.entry.set_text(cond.get("value", ""))
+
     def value(self):
-        d = {"field": R.FIELDS[self.field.get_selected()][0], "op": R.OPS[self.op.get_selected()][0],
-             "value": self.entry.get_text().strip()}
+        d = {"field": self.field.value(), "op": self.op.value(), "value": self.entry.get_text().strip()}
         if d["field"] == "header":
             d["header"] = self.header.get_text().strip().rstrip(":")
         return d
 
 
-class _ActionRow(Gtk.Box):
-    def __init__(self, dialog, action):
-        super().__init__(spacing=6, margin_top=6, margin_bottom=6, margin_start=12, margin_end=6)
+class Action(Gtk.Box):
+    def __init__(self, dialog, act):
+        super().__init__(margin_top=9, margin_bottom=9, margin_start=12, margin_end=8)
         self.dialog = dialog
-        self.do = Gtk.DropDown.new_from_strings([t for _, t in R.ACTIONS])
-        keys = [k for k, _ in R.ACTIONS]
-        self.do.set_selected(keys.index(action.get("do")) if action.get("do") in keys else 0)
-        self.folder = FolderPicker(dialog, action.get("folder") or "")
-        rm = Gtk.Button(tooltip_text="Remove this action", valign=Gtk.Align.CENTER)
-        rm.set_child(Adw.ButtonContent(icon_name="list-remove-symbolic", label="Remove"))
-        rm.add_css_class("flat")
-        rm.connect("clicked", lambda *_: dialog.remove_action(self))
-        self.spacer = Gtk.Box(hexpand=True)
-        for w in (self.do, self.folder, self.spacer, rm):
-            self.append(w)
-        self.do.connect("notify::selected", lambda *_: self._sync())
-        self._sync(first=True)
+        self.do = drop(R.ACTIONS, act.get("do"), "What to do with it", self._shape)
+        self.folder = FolderButton(dialog, act.get("folder") or "")
+        self.away = picture_button("close", "Take this line away", lambda: dialog.remove(self), size=15)
+        self.away.set_valign(Gtk.Align.CENTER)
+        row = WrapBox(gap=8, row_gap=7, fill_last=True, hexpand=True)
+        self.fill = box(hexpand=True)
+        for w in (self.do, self.folder, self.fill):
+            row.append(w)
+        self.append(row)
+        self.append(self.away)
+        self._shape(first=True)
 
-    def _sync(self, first=False):
-        move = self.value()["do"] in ("move", "copy")
-        self.folder.set_visible(move)
-        self.spacer.set_visible(not move)
+    def _shape(self, first=False):
+        place = self.do.value() in ("move", "copy")
+        self.folder.set_visible(place)
+        self.fill.set_visible(not place)
         if not first:
             self.dialog.changed()
 
     def value(self):
-        d = {"do": R.ACTIONS[self.do.get_selected()][0]}
+        d = {"do": self.do.value()}
         if d["do"] in ("move", "copy"):
-            d["folder"] = self.folder.get_text().strip()
+            d["folder"] = self.folder.value.strip()
         return d
 
 
-LAST_ACCOUNT_KEY = "rule_last_account"
-
-
+# ---------------------------------------------------------------- one rule
 def default_account(app, sample=None):
-    """Pick the mailbox a new rule is for, so it rarely needs changing:
-    the message's own mailbox, else the one you're looking at, else the one you used for your last rule,
-    else your only mailbox. Returns (account id or "" for every mailbox, why in plain words)."""
+    """The mailbox a new rule is for: the message's own, the one you're looking at, the one of your last rule."""
     ids = {a.id for a in app.config.accounts}
-    enabled = [a for a in app.config.accounts if a.enabled]
     if sample and sample[0] and sample[0][0] in ids:
-        return sample[0][0], "The mailbox this message is in"
-    lazy = getattr(app, "window", None)
-    win = lazy.window if getattr(lazy, "created", False) else None
-    view = getattr(win, "view", None)
-    if view and view[0] == "folder" and view[1] in ids:
-        return view[1], "The mailbox you're looking at"
-    last = app.config.get(LAST_ACCOUNT_KEY)
+        return sample[0][0]
+    win = app.window.window if app.window else None
+    view = win.listpane.view if win is not None else ("", "", "")
+    if view[0] == "folder" and view[1] in ids:
+        return view[1]
+    last = app.config.get(LAST)
     if isinstance(last, str) and (last == "" or last in ids):
-        return last, ("Same as your last rule" if last else "Every mailbox, like your last rule")
-    if len(enabled) == 1:
-        return enabled[0].id, "Your only mailbox"
-    return "", "Every mailbox you have"
+        return last
+    on = [a for a in app.config.accounts if a.enabled]
+    return on[0].id if len(on) == 1 else ""
+
+
+def like_this(pm):
+    """Ways to say "mail like this one": [(words, condition)]"""
+    addr = (pm.from_addr or "").lower()
+    out = [(f"From {pm.from_name or addr}", {"field": "from", "op": "contains", "value": addr})] if addr else []
+    dom = addr.rpartition("@")[2]
+    if dom and dom not in ("gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com", "live.com"):
+        out.append((f"From anybody at {dom}", {"field": "from_domain", "op": "is", "value": dom}))
+    lid = re.search(r"<([^<>\s]+)>", str(pm.msg.get("List-Id") or ""))
+    if lid:
+        out.append(("From this mailing list", {"field": "header", "header": "List-Id", "op": "contains", "value": lid.group(1)}))
+    subject = re.sub(r"^((re|fw|fwd|aw)\s*:\s*)+", "", pm.subject or "", flags=re.I).strip()
+    words = re.sub(r"[\s#:–-]*\d[\d\s/.,:-]*$", "", subject).strip()           # "Invoice 4471" -> "Invoice"
+    if words and words != "(no subject)":
+        out.append((f"With “{words[:28]}{'…' if len(words) > 28 else ''}” in the subject", {"field": "subject", "op": "contains", "value": words[:60].lower()}))
+    return out
 
 
 class RuleDialog(Adw.Dialog):
-    """Add or change one rule."""
-
     def __init__(self, app, rule, new=False, on_saved=None, sample=None):
-        super().__init__(title="New rule" if new else "Change rule", content_width=680, content_height=720)
+        super().__init__(title="New rule" if new else "Change the rule", content_width=680, content_height=740, width_request=340, height_request=360)
         self.app, self.new, self.on_saved = app, new, on_saved
         self.rule = R.upgrade(rule)
-        self._acc_touched = False         # you chose the mailbox yourself: never change it for you
-        self._acc_setting = False
-        tv = Adw.ToolbarView()
+        self._chose_box = not new or bool(self.rule.get("account"))       # never change the mailbox you picked yourself
+        self._look_id = self._timer = 0
+        self.lines = {Condition: [], Action: []}
         hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
-        cancel = Gtk.Button(label="Cancel")
-        cancel.connect("clicked", lambda *_: self.close())
-        hb.pack_start(cancel)
-        self.save_btn = Gtk.Button(label="Save rule")
-        self.save_btn.add_css_class("suggested-action")
-        self.save_btn.connect("clicked", self._save)
-        hb.pack_end(self.save_btn)
+        no = Gtk.Button(label="Cancel")
+        no.connect("clicked", lambda *_: self.close())
+        hb.pack_start(no)
+        self.b_save = Gtk.Button(label="Save rule")
+        self.b_save.add_css_class("suggested-action")
+        self.b_save.connect("clicked", self._save)
+        hb.pack_end(self.b_save)
+
+        # which mailbox comes first in the code, because the folder buttons ask for it
+        self.boxes = [("", "All my mailboxes")] + [(a.id, a.title) for a in app.config.accounts]
+        self.account = Part.dress(Adw.ComboRow(), "In")
+        self.account.add_prefix(icon("mailbox", 20))
+        self.account.set_model(Gtk.StringList.new([w for _i, w in self.boxes]))
+        aid = self.rule.get("account") or (default_account(app, sample) if new else "")
+        self._quiet = True
+        self.account.set_selected(next((n for n, b in enumerate(self.boxes) if b[0] == aid), 0))
+        self._quiet = False
+        self.account.connect("notify::selected", self._box_changed)
+
+        col = box(vertical=True, gap=8, margin_start=18, margin_end=18, margin_top=4, margin_bottom=26)
+        if sample:
+            chips = WrapBox(gap=7, row_gap=7)
+            first = None
+            for words, cond in like_this(sample[1]):
+                c = Gtk.ToggleButton(label=words, group=first)
+                c.add_css_class("chip")
+                c.get_child().set_ellipsize(3)
+                first = first or c
+                chips.append(c)
+                c.connect("toggled", lambda b, x=cond: b.get_active() and self._like(x))
+            if first is not None:
+                col.append(text("Mail like this one", "section-title"))
+                col.append(chips)
+            self.first_chip = first
+        col.append(self._heading("When a new message comes in and"))
+        self.match = drop([("all", "all of these are true"), ("any", "any one of these is true")], self.rule.get("match"), "All of them, or just one", self.changed)
+        self.match.set_halign(Gtk.Align.START)
+        col.append(self.match)
+        self.holders = {Condition: self._sheet(), Action: self._sheet()}
+        col.append(self.holders[Condition])
+        col.append(button("plus", "Look at something else too", lambda: self.add(Condition, {"field": "subject", "op": "contains", "value": ""}), css=("flat",), size=15))
+        col.get_last_child().set_halign(Gtk.Align.START)
+        col.append(self._heading("then"))
+        col.append(self.holders[Action])
+        col.append(button("plus", "Do something else too", lambda: self.add(Action, {"do": "read"}), css=("flat",), size=15))
+        col.get_last_child().set_halign(Gtk.Align.START)
+
+        more = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, margin_top=10)
+        more.add_css_class("boxed-list")
+        if len(app.config.accounts) > 1:
+            more.append(self.account)
+        self.name = Adw.EntryRow(title="Name of the rule (I make one up when it's empty)")
+        self.name.set_text(self.rule.get("name") or "")
+        more.append(self.name)
+        self.stop = Part.dress(Adw.SwitchRow(), "Skip my other rules for it", "When this rule moved a message, the rules below it leave it alone")
+        self.stop.set_active(self.rule.get("stop", True))
+        more.append(self.stop)
+        self.now = Part.dress(Adw.SwitchRow(), "Also do it with what's in my Inbox now", "Only this rule, and you can undo it")
+        self.now.set_active(new)
+        more.append(self.now)
+        col.append(more)
+        self.looks = Note("search", "info", "", "")
+        self.looks.set_margin_top(10)
+        col.append(self.looks)
+
+        sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, child=Adw.Clamp(child=col, maximum_size=680))
+        tv = Adw.ToolbarView(content=sc)
         tv.add_top_bar(hb)
-        page = Adw.PreferencesPage()
-        tv.set_content(page)
         self.set_child(tv)
-
-        g = Adw.PreferencesGroup(title="1. Which mailboxes",
-                                 description="Already picked for you. Change it only if you want to.")
-        page.add(g)
-        self.accounts = [None] + [a for a in app.config.accounts]
-        self.acc_row = Adw.ComboRow(title="Use this rule in", model=Gtk.StringList.new(
-            ["Every mailbox"] + [a.title for a in app.config.accounts]))
-        self.acc_row.add_prefix(Gtk.Image(icon_name="network-server-symbolic"))
-        self._acc_ids = [""] + [a.id for a in app.config.accounts]
-        if new and not self.rule.get("account"):
-            aid, why = default_account(app, sample)
-        else:
-            aid = self.rule.get("account") or ""
-            why = "Every mailbox you have" if not aid else ""
-        self._set_account(aid, why)
-        self.acc_row.connect("notify::selected", self._acc_changed)
-        g.add(self.acc_row)
-        # the name is optional and filled in for you, so it waits at the end
-        self.name = Adw.EntryRow(title="Rule name (optional, made for you if empty)",
-                                 text=self.rule.get("name") or "")
-
-        w = Adw.PreferencesGroup(title="2. When a new message arrives…")
-        page.add(w)
-        self.match_row = Adw.ComboRow(title="Use it when", model=Gtk.StringList.new(
-            ["ALL of these are true", "ANY of these is true"]))
-        self.match_row.set_selected(1 if self.rule.get("match") == "any" else 0)
-        self.match_row.connect("notify::selected", lambda *_: self.changed())
-        w.add(self.match_row)
-        self.cond_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.cond_list.add_css_class("boxed-list")
-        self.cond_list.set_margin_top(8)
-        w.add(self.cond_list)
-        add_c = Gtk.Button(halign=Gtk.Align.START, margin_top=8)
-        add_c.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Add another condition"))
-        add_c.add_css_class("flat")
-        add_c.connect("clicked", lambda *_: self.add_condition({"field": "subject", "op": "contains", "value": ""}))
-        w.add(add_c)
-        self.conds = []
-
-        t = Adw.PreferencesGroup(title="3. …do this")
-        page.add(t)
-        self.act_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.act_list.add_css_class("boxed-list")
-        t.add(self.act_list)
-        add_a = Gtk.Button(halign=Gtk.Align.START, margin_top=8)
-        add_a.set_child(Adw.ButtonContent(icon_name="list-add-symbolic", label="Add another action"))
-        add_a.add_css_class("flat")
-        add_a.connect("clicked", lambda *_: self.add_action({"do": "read"}))
-        t.add(add_a)
-        self.acts = []
-
-        o = Adw.PreferencesGroup(title="4. Name and options")
-        page.add(o)
-        o.add(self.name)
-        self.stop_row = Adw.SwitchRow(title="Stop after this rule",
-                                      subtitle="When this rule moves a message, later rules leave it alone",
-                                      active=self.rule.get("stop", True))
-        o.add(self.stop_row)
-        self.now_row = Adw.SwitchRow(title="Also sort what's already in my Inbox",
-                                     subtitle="Runs the rule once on mail you already have", active=new)
-        o.add(self.now_row)
-
-        p = Adw.PreferencesGroup(title="Check before you save")
-        page.add(p)
-        self.preview = Adw.ActionRow(title="Working out which mail it catches…")
-        self.preview.set_title_lines(3)
-        self.preview.set_subtitle_lines(4)
-        p.add(self.preview)
-        self.summary = Adw.ActionRow(title="")
-        self.summary.set_title_lines(4)
-        self.summary.add_css_class("dim-label")
-        p.add(self.summary)
-
-        for c in self.rule["conditions"] or [{"field": "from", "op": "contains", "value": ""}]:
-            self.add_condition(c, sync=False)
-        for a in self.rule["actions"] or [{"do": "move", "folder": ""}]:
-            self.add_action(a, sync=False)
-        self._preview_id = 0
+        for c in self.rule["conditions"] or [{"field": "from"}]:
+            self.add(Condition, c, quiet=True)
+        for a in self.rule["actions"] or [{"do": "move"}]:
+            self.add(Action, a, quiet=True)
         self.changed()
 
-    # rows
-    def _wrap(self, box):
-        row = Gtk.ListBoxRow(activatable=False)
-        row.set_child(box)
-        return row
+    def present(self, parent=None):
+        Adw.Dialog.present(self, parent)
+        if self.new:
+            GLib.timeout_add(250, lambda: (self.lines[Condition][0].entry.grab_focus(), False)[1])
 
-    def add_condition(self, cond, sync=True):
-        r = _ConditionRow(self, cond)
-        self.conds.append(r)
-        self.cond_list.append(self._wrap(r))
-        if sync:
+    @staticmethod
+    def _heading(words):
+        w = text(words, "strong")
+        w.set_margin_top(12)
+        return w
+
+    @staticmethod
+    def _sheet():
+        lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lst.add_css_class("boxed-list")
+        return lst
+
+    # ------------------------------------------------------------ lines
+    def add(self, kind, value, quiet=False):
+        w = kind(self, value)
+        self.lines[kind].append(w)
+        self.holders[kind].append(Gtk.ListBoxRow(child=w, activatable=False, focusable=False))
+        self._tidy()
+        if not quiet:
             self.changed()
-            r.entry.grab_focus()
+            GLib.idle_add(lambda: ((w.entry if kind is Condition else w.do).grab_focus(), False)[1])
 
-    def remove_condition(self, r):
-        if len(self.conds) <= 1:
-            r.entry.set_text("")
-            return
-        self.conds.remove(r)
-        self.cond_list.remove(r.get_parent())
-        self.changed()
-
-    def add_action(self, act, sync=True):
-        r = _ActionRow(self, act)
-        self.acts.append(r)
-        self.act_list.append(self._wrap(r))
-        if sync:
+    def remove(self, w):
+        kind = type(w)
+        if len(self.lines[kind]) > 1:
+            self.lines[kind].remove(w)
+            self.holders[kind].remove(w.get_parent())
+            self._tidy()
             self.changed()
 
-    def remove_action(self, r):
-        if len(self.acts) <= 1:
-            return
-        self.acts.remove(r)
-        self.act_list.remove(r.get_parent())
-        self.changed()
+    def _tidy(self):
+        for lines in self.lines.values():
+            for w in lines:
+                w.away.set_visible(len(lines) > 1)
+        self.match.set_visible(len(self.lines[Condition]) > 1)
 
-    def _set_account(self, aid, why=""):
-        self._acc_setting = True
-        self.acc_row.set_selected(self._acc_ids.index(aid) if aid in self._acc_ids else 0)
-        self._acc_setting = False
-        self.acc_row.set_subtitle(esc(why))
+    def _like(self, cond):
+        self.lines[Condition][0].set(cond)
+        name = self.name.get_text()
+        if self.new and (not name or name == self.rule.get("name")):
+            self.name.set_text("")
 
-    def _acc_changed(self, *_):
-        if not self._acc_setting:
-            self._acc_touched = True
-            self.acc_row.set_subtitle("")
+    # ------------------------------------------------------------ mailbox
+    def account_id(self):
+        return self.boxes[self.account.get_selected()][0]
+
+    def _box_changed(self, *_):
+        if not self._quiet:
+            self._chose_box = True
+        for a in self.lines[Action]:
+            a.folder.show_value()
         self.changed()
 
     def narrow_to(self, aid):
-        """A folder that only one mailbox has was picked while the rule was for every mailbox:
-        point the rule at that mailbox (unless you chose the mailbox yourself)."""
-        if self._acc_touched or self.account_id() or aid not in self._acc_ids:
+        """You picked a folder only one mailbox has: the rule is for that mailbox then."""
+        if self._chose_box or self.account_id() or sum(1 for a in self.app.config.accounts if a.enabled) < 2:
             return False
-        if sum(1 for a in self.app.config.accounts if a.enabled) < 2:
-            return False
-        self._set_account(aid, "Matched to the folder you picked")
+        self._quiet = True
+        self.account.set_selected(next(n for n, b in enumerate(self.boxes) if b[0] == aid))
+        self._quiet = False
         return True
 
-    def account_id(self):
-        i = self.acc_row.get_selected()
-        a = self.accounts[i] if 0 <= i < len(self.accounts) else None
-        return a.id if a else ""
-
+    # ------------------------------------------------------------ is it right?
     def current(self):
         r = dict(self.rule)
-        r["account"] = self.account_id()
-        r["match"] = "any" if self.match_row.get_selected() == 1 else "all"
-        r["conditions"] = [c.value() for c in self.conds]
-        r["actions"] = [a.value() for a in self.acts]
-        r["stop"] = self.stop_row.get_active()
-        r["enabled"] = True
+        r.update(account=self.account_id(), match=self.match.value(), conditions=[c.value() for c in self.lines[Condition]],
+                 actions=[a.value() for a in self.lines[Action]], stop=self.stop.get_active(), enabled=True)
         return r
 
-    def problem(self, r):
-        conds = [c for c in r["conditions"] if c["field"] in R.FLAG_FIELDS or c["value"]
-                 or (c["field"] == "header" and c.get("header"))]
-        if not conds:
-            return "Type what to look for in step 2."
-        for a in r["actions"]:
-            if a["do"] in ("move", "copy") and not a.get("folder"):
-                return f"Choose the folder to {a['do']} it to in step 3."
+    @staticmethod
+    def problem(r):
+        if not any(c["field"] in R.FLAG_FIELDS or c["value"] or (c["field"] == "header" and c.get("header")) for c in r["conditions"]):
+            return "Type what to look for."
+        if any(a["do"] in ("move", "copy") and not a.get("folder") for a in r["actions"]):
+            return "Pick the folder it must go to."
         return ""
 
     def changed(self):
-        for a in getattr(self, "acts", []):
-            a.folder._show()
+        if not hasattr(self, "looks"):
+            return
         r = self.current()
         why = self.problem(r)
-        self.save_btn.set_sensitive(not why)
-        self.summary.set_title(esc(describe(r, self.app)))
-        self._preview_id += 1
-        pid = self._preview_id
-        GLib.timeout_add(250, lambda: (self._preview(pid, why), False)[1])
-
-    def _preview(self, pid, why):
-        if pid != self._preview_id:
-            return
+        self.b_save.set_sensitive(not why)
+        self._look_id += 1
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        empty(self.looks.side)
         if why:
-            self.preview.set_title(esc(why))
-            self.preview.set_subtitle("")
+            self._found(None)
+            self.looks.say("", why, "info", "bulb")
             return
-        r = self.current()
-        hits = []
-        for a in self.app.config.accounts:
-            if not a.enabled or (r["account"] and r["account"] != a.id):
-                continue
-            for row in self.app.store.list_messages(a.id, "INBOX", limit=3000):
-                if R.matches(r, row, a.id, a.email):
-                    hits.append(row)
-        if hits:
-            names = [f"• {(h['from_name'] or h['from_addr'] or '?')}: {h['subject'] or '(no subject)'}" for h in hits[:3]]
-            self.preview.set_title(esc(f"It catches {len(hits)} message{'s' if len(hits) != 1 else ''} "
-                                       "in your Inbox right now, like:"))
-            self.preview.set_subtitle(esc("\n".join(names)))
-        else:
-            self.preview.set_title("Nothing in your Inbox matches right now. It will still catch new mail that does.")
-            body = any(c["field"] in ("body", "any") for c in r["conditions"])
-            self.preview.set_subtitle("Message text is checked in full when new mail arrives; this preview only "
-                                      "sees the first lines." if body else "")
 
+        def go(n=self._look_id):
+            self._timer = 0
+            self.app.service.helper.submit(lambda: self._search(r), lambda got, err: n == self._look_id and not err and self._show(r, got), key="rule")
+            return False
+        self._timer = GLib.timeout_add(250, go)
+
+    def _search(self, r):
+        """(in the background) What it would catch in the Inboxes."""
+        n, some = 0, []
+        for a in self.app.config.accounts:
+            if a.enabled and r["account"] in ("", a.id):
+                for row in self.app.store.list_messages(a.id, "INBOX", limit=5000):
+                    if R.matches(r, row, a.id, a.email):
+                        n += 1
+                        if len(some) < 4:
+                            some.append(row)
+        return n, some
+
+    def _found(self, rows):
+        old = getattr(self, "_list", None)
+        if old is not None:
+            self.looks.body.remove(old)
+        self._list = None
+        if rows:
+            self._list = box(vertical=True, gap=6, margin_top=8)
+            for m in rows:
+                who = m["from_name"] or m["from_addr"] or "?"
+                self._list.append(box(Avatar(24, m["from_name"], m["from_addr"]), text(who, "strong", cut=True), text(m["subject"] or "(no subject)", "dim", cut=True, expand=True), gap=8))
+            self.looks.body.append(self._list)
+
+    def _show(self, r, got):
+        n, rows = got
+        self._found(rows)
+        used = {c["field"] for c in r["conditions"]}
+        if n:
+            self.looks.say(f"It catches {n} message{'s' if n != 1 else ''} in your Inbox now" + (", like these" if n > len(rows) else ""), "", "good", "check-circle")
+        elif "header" in used:
+            self.looks.say("I can only see hidden header lines when a message arrives", "So I can't show you now what it catches.", "info", "info")
+        else:
+            self.looks.say("Nothing in your Inbox matches now", "It still catches new mail that does." + (" (Here I only looked at the first words of each message.)" if used & {"body", "any"} else ""), "info", "info")
+
+    # ------------------------------------------------------------ saving
     def _save(self, *_):
         r = self.current()
         if self.problem(r):
             return
+        cfg = self.app.config
         first = next((c for c in r["conditions"] if c["value"]), None)
-        r["name"] = self.name.get_text().strip() or (f"“{first['value']}”" if first else "My rule")
-        rules = R.upgrade_all(self.app.config.get("rules") or [])
-        for idx, x in enumerate(rules):
-            if x["id"] == r["id"]:
-                rules[idx] = r
-                break
-        else:
+        r["name"] = self.name.get_text().strip() or (f"“{first['value']}”" if first else dict(R.FIELDS)[r["conditions"][0]["field"]])
+        rules = R.upgrade_all(cfg.get("rules") or [])
+        at = next((i for i, x in enumerate(rules) if x["id"] == r["id"]), None)
+        if at is None:
             rules.append(r)
-        self.app.config.set("rules", rules)
+        else:
+            r["enabled"] = rules[at].get("enabled", True) or self.now.get_active()
+            rules[at] = r
+        cfg.set("rules", rules)
         if self.new:
-            self.app.config.set(LAST_ACCOUNT_KEY, r["account"] or "")
+            cfg.set(LAST, r["account"])
         for a in r["actions"]:
-            if a["do"] == "move" and a.get("folder"):
-                remember_folder(self.app, r["account"], a["folder"])
-        run_now = self.now_row.get_active()
+            remember_folder(self.app, r["account"], a.get("folder"))
+        win = self.app.window.get()
         self.close()
         if self.on_saved:
             self.on_saved()
-        win = self.app.window.get()
-        if run_now:
-            left, moved = [0], [0]
-
-            def done(n, err):
-                left[0] -= 1
-                moved[0] += n or 0
-                if left[0] <= 0 and not moved[0]:
-                    win.toast("Rule saved. Nothing in your Inbox matched; it will sort new mail as it arrives.")
-            for a in self.app.config.accounts:
-                if a.enabled and (not r["account"] or r["account"] == a.id):
-                    left[0] += 1
-                    self.app.service.run_rules(a.id, callback=done)
-            if not left[0]:
-                win.toast("Rule saved")
+        elif win.dialog is not None:
+            win.dialog.refresh_rules()
+        if self.now.get_active():
+            run_now(self.app, [r["id"]], "The rule is saved. ", account=r["account"])
         else:
-            win.toast("Rule saved. It will sort new mail as it arrives.")
+            win.toast("The rule is saved. It sorts new mail as it comes in.")
+
+
+def run_now(app, only=None, before="", account="", say=None):
+    """Run rules on what's in the Inboxes, and offer to undo it."""
+    win = app.window.get()
+    say = say or win.toast
+    on = [a for a in app.config.accounts if a.enabled and account in ("", a.id)]
+    left, count, tickets, bad = [len(on)], [0], [], []
+
+    def undo():
+        for t in tickets:
+            app.service.undo(t, lambda _r, err: err and say(str(err)))
+        say("Brought back")
+
+    def done(got, err):
+        left[0] -= 1
+        if err:
+            bad.append(err)
+        else:
+            count[0] += got[0]
+            tickets.extend(got[1])
+        if left[0] == 0:
+            n = count[0]
+            words = f"{before}{n} message{'s' if n != 1 else ''} sorted" if n else f"{before}Nothing in your Inbox matched." if not bad else f"{before}{bad[0]}"
+            say(words, "Undo" if tickets else None, undo if tickets else None, timeout=10 if tickets else 5)
+    for a in on:
+        app.service.run_rules(a.id, done, only)
+    if not on:
+        say("Add a mailbox first")
+
+
+# ---------------------------------------------------------------- the page in Settings
+IDEAS = (("Newsletters in their own folder", "newspaper mailing lists", "layers",
+          {"name": "Newsletters", "match": "any", "conditions": [{"field": "header", "header": "List-Id", "op": "contains", "value": ""},
+                                                                 {"field": "header", "header": "List-Unsubscribe", "op": "contains", "value": ""}],
+           "actions": [{"do": "move", "folder": "Newsletters"}]}),
+         ("Invoices and receipts together", "", "file-sheet",
+          {"name": "Invoices", "match": "any", "conditions": [{"field": "subject", "op": "contains", "value": w} for w in ("invoice", "receipt", "faktuur")],
+           "actions": [{"do": "move", "folder": "Invoices"}]}),
+         ("A star on mail that's only for me", "", "star",
+          {"name": "Only for me", "match": "all", "conditions": [{"field": "only_me", "op": "contains", "value": ""}], "actions": [{"do": "star"}]}))
+
+
+def fill_rules(p):
+    app, cfg = p.app, p.cfg
+    rules = R.upgrade_all(cfg.get("rules") or [])
+
+    def save(new):
+        cfg.set("rules", new)
+        p.refresh()
+
+    def edit(rule, new=False):
+        RuleDialog(app, dict(rule), new=new, on_saved=p.refresh).present(p.dialog)
+
+    def flip(rid, on):
+        cfg.set("rules", [dict(r, enabled=on) if r["id"] == rid else r for r in R.upgrade_all(cfg.get("rules") or [])])
+
+    def move(i, by):
+        new = list(rules)
+        new[i], new[i + by] = new[i + by], new[i]
+        save(new)
+
+    def delete(r):
+        was = R.upgrade_all(cfg.get("rules") or [])
+        save([x for x in was if x["id"] != r["id"]])
+        p.dialog.toast(f"“{r['name'] or 'The rule'}” is gone", "Undo", lambda: save(was), timeout=8)
+
+    def copy(r):
+        new = dict(r, id=R.new_rule()["id"], name=f"{r['name']} (copy)")
+        i = next((n for n, x in enumerate(rules) if x["id"] == r["id"]), len(rules) - 1)
+        save(rules[:i + 1] + [new] + rules[i + 1:])
+        edit(new)
+    p.group("Your rules", "They sort new mail the moment it comes in. The top one goes first.", also="filter sort automatic folder")
+    for i, r in enumerate(rules):
+        sw = Gtk.Switch(active=r.get("enabled", True), tooltip_text="On or off")
+        name_it(sw, f"{r['name']} is on")
+        sw.connect("notify::active", lambda s, _p, x=r["id"]: flip(x, s.get_active()))
+
+        def more(r=r, i=i):
+            return [[Item("Change…", "sliders", lambda: edit(r)), Item("Make another one like it", "copy", lambda: copy(r)),
+                     Item("Do it with my Inbox now", "play", lambda: run_now(app, [r["id"]], account=r["account"], say=p.dialog.toast))],
+                    [Item("Higher in the list", "up", lambda: move(i, -1), enabled=i > 0), Item("Lower in the list", "down", lambda: move(i, 1), enabled=i < len(rules) - 1)],
+                    [Item("Delete", "trash", lambda: delete(r), danger=True)]]
+        p.row(r.get("name") or "A rule without a name", describe(r, app), "filter",
+              [sw, menu_button("more", "More", "Change, move or delete this rule", more, width=250)], run=lambda r=r: edit(r), also="rule filter")
+    if not rules:
+        p.row("No rules yet", "Say what must happen with which mail, and I do it from then on. You can also open a message and pick “Make a rule for mail like this”.", "filter")
+    p.buttons(button("plus", "New rule", lambda: edit(R.new_rule(), True), css=("solid", "pill")),
+              button("play", "Sort my Inbox now", lambda: run_now(app, say=p.dialog.toast), "Run every rule on what's in your Inboxes", css=("soft-button", "pill")) if rules else None)
+    have = {r.get("name") for r in rules}
+    ideas = [x for x in IDEAS if x[3]["name"] not in have]
+    if ideas and len(rules) < 6:
+        p.group("Ready-made ideas", "Pick one, look it over and save it.")
+        for title, also, picture, rule in ideas:
+            p.row(title, "", picture, run=lambda x=rule: edit(dict(R.new_rule(), **x), True), arrow=True, also=also + " rule")
+
+    p.group("Your other computers", also="backup")
+
+    def share(on):
+        if on:
+            app.service.share_rules_now()
+            p.dialog.toast("Your other computers get your rules from now on")
+    p.switch("The same rules on every computer",
+             "Add the same mailbox on another computer, and it has your rules and blocked senders too. They travel in a hidden folder of your own "
+             "mailbox. Passwords never do.", "sync_rules", run=share, also="sync share laptop")
+
+
+__all__ = ["RuleDialog", "fill_rules", "run_now", "spinner"]

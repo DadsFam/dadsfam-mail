@@ -20,8 +20,16 @@ class Literal(bytes):
     pass
 
 
+class _Mark:
+    """A bracket of the protocol itself, as opposed to one inside somebody's text."""
+    __slots__ = ()
+
+
+OPEN, CLOSE = _Mark(), _Mark()
+
+
 def _tokenize(chunks):
-    """chunks: list of bytes / Literal. Yields tokens: '(' ')' bytes atoms,
+    """chunks: list of bytes / Literal. Yields tokens: OPEN and CLOSE for brackets, bytes for atoms,
     str for quoted strings, Literal for literals, None for NIL."""
     for chunk in chunks:
         if isinstance(chunk, Literal):
@@ -33,10 +41,10 @@ def _tokenize(chunks):
             if c in (b" ", b"\r", b"\n", b"\t"):
                 i += 1
             elif c == b"(":
-                yield "("
+                yield OPEN
                 i += 1
             elif c == b")":
-                yield ")"
+                yield CLOSE
                 i += 1
             elif c == b'"':
                 j, buf = i + 1, bytearray()
@@ -66,9 +74,9 @@ def _tokenize(chunks):
 def _parse(tokens):
     stack = [[]]
     for t in tokens:
-        if t == "(":
+        if t is OPEN:
             stack.append([])
-        elif t == ")":
+        elif t is CLOSE:
             if len(stack) > 1:
                 done = stack.pop()
                 stack[-1].append(done)
@@ -174,3 +182,57 @@ def parse_list(data):
                 name = rest.decode("utf-8", "replace")
         out.append((flags, delim, name))
     return out
+
+
+_STATUS_NUM = re.compile(rb"([A-Z]+) (\d+)")
+
+
+def parse_status(data):
+    """STATUS responses -> {raw folder name: {"MESSAGES": 3, "UNSEEN": 1, ...}}"""
+    out, literal = {}, None
+    for item in data or []:
+        if isinstance(item, tuple):          # the folder name comes as a literal, its numbers in the next item
+            literal = item[1].decode("utf-8", "replace")
+            continue
+        if not item:
+            continue
+        if literal is not None:
+            name, literal = literal, None
+        else:
+            first = next(_tokenize([item]), None)
+            if isinstance(first, _Mark) or first is None:
+                continue
+            name = first if isinstance(first, str) else first.decode("utf-8", "replace")
+        out[name] = {k.decode(): int(v) for k, v in _STATUS_NUM.findall(item[item.rfind(b"("):].upper())}
+    return out
+
+
+def parse_uidset(text):
+    """'4:6,9' -> [4, 5, 6, 9], in the order given."""
+    out = []
+    for part in text.split(","):
+        a, _, b = part.partition(":")
+        if not a.isdigit():
+            continue
+        if b.isdigit():
+            lo, hi = int(a), int(b)
+            if abs(hi - lo) > 200_000:
+                continue
+            out += range(lo, hi + 1) if lo <= hi else range(lo, hi - 1, -1)
+        else:
+            out.append(int(a))
+    return out
+
+
+_COPYUID = re.compile(rb"COPYUID (\d+) ([\d:,]+) ([\d:,]+)", re.I)
+
+
+def parse_copyuid(chunks):
+    """Where copied or moved messages went: {old uid: new uid}."""
+    for c in chunks or []:
+        m = _COPYUID.search(c) if isinstance(c, bytes) else None
+        if m:
+            old, new = parse_uidset(m.group(2).decode()), parse_uidset(m.group(3).decode())
+            if len(old) == len(new):
+                return dict(zip(old, new))
+    return {}
