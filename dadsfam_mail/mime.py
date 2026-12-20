@@ -3,6 +3,7 @@ import base64
 import binascii
 import email
 import email.policy
+import functools
 import html
 import mimetypes
 import os
@@ -17,8 +18,60 @@ from io import BytesIO
 from urllib.parse import unquote, urlsplit
 
 _WS = re.compile(r"\s+")
-_TAG = re.compile(r"<[^>]+>")
-_DROP = re.compile(r"<(script|style|head|title)\b.*?</\1\s*>", re.S | re.I)
+_TAG = re.compile(r"<[^<>]+>")          # (not [^>]: a mail full of "<" without ">" made that take minutes)
+_DROP = ("script", "style", "head", "title")
+_PICTURE_TYPE = re.compile(r"image/[a-z0-9][a-z0-9.+-]{0,62}")
+INLINE_ROOM = 64 << 20       # letters of pictures written into one page; a picture asked for again and again stops there
+
+
+@functools.lru_cache(maxsize=8)
+def _blocks(tags):
+    return re.compile(r"<(%s)\b" % "|".join(tags), re.I), {t: re.compile(r"</%s\s*>" % t, re.I) for t in tags}
+
+
+def cut_blocks(src, tags):
+    """src without its <tag ...> ... </tag> blocks, each from its start to the first end after it (what the pattern
+    <tag\\b.*?</tag\\s*> does), in one pass: a mail full of starts without ends can't make it take minutes."""
+    opener, ends = _blocks(tuple(tags))
+    out, at, pos, dead = [], 0, 0, set()
+    while True:
+        m = opener.search(src, pos)
+        if not m:
+            break
+        tag = m.group(1).lower()
+        close = None if tag in dead else ends[tag].search(src, m.end())
+        if close is None:
+            dead.add(tag)               # no end after this one, so none after a later one either
+            pos = m.end()
+            continue
+        out.append(src[at:m.start()])
+        out.append(" ")
+        at = pos = close.end()
+    out.append(src[at:])
+    return "".join(out)
+
+
+def data_uri(a):
+    """A picture from the mail as a data: address. Its type is only used when it really is one: the sender writes it."""
+    kind = (a.content_type or "").lower()
+    return f"data:{kind if _PICTURE_TYPE.fullmatch(kind) else 'application/octet-stream'};base64,{base64.b64encode(a.data).decode()}"
+
+
+def inline_pictures(html_src, pictures):
+    """cid: pictures written into the page itself ({content id: Attachment}), up to INLINE_ROOM in all."""
+    made, room = {}, [INLINE_ROOM]
+
+    def swap(m):
+        key = unquote(m.group(1)).strip("<>")
+        a = pictures.get(key)
+        if a is None:
+            return m.group(0)
+        uri = made.get(key) or made.setdefault(key, data_uri(a))
+        if len(uri) > room[0]:
+            return m.group(0)
+        room[0] -= len(uri)
+        return uri
+    return re.sub(r"cid:([^\"'\s)>]+)", swap, html_src, flags=re.I)
 
 
 # ---------------------------------------------------------------- letters and names
@@ -151,13 +204,13 @@ def parse_date(value, fallback=None):
 
 # ---------------------------------------------------------------- plain words out of a message
 def html_to_text(src):
-    src = _DROP.sub(" ", src)
+    src = cut_blocks(src, _DROP)
     src = re.sub(r"<!--.*?(-->|$)", " ", src, flags=re.S)
     src = re.sub(r"<(script|style|head|title)\b[^<]*$", " ", src, flags=re.S | re.I)
-    src = re.sub(r"<(br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", src, flags=re.I)
+    src = re.sub(r"<(br|/p|/div|/tr|/li|/h\d)\b[^<>]*>", "\n", src, flags=re.I)
     src = _TAG.sub("", src)
     # A preview only has the first part of a message, so a tag can be cut off half-way.
-    src = re.sub(r"<[a-zA-Z/!][^>]*$", "", src)
+    src = re.sub(r"<[a-zA-Z/!][^<>]*$", "", src)
     return html.unescape(src).replace("‌", "").replace(" ", " ").replace("͏", "")
 
 
@@ -488,7 +541,7 @@ def linkify(words):
 def safe_html(src):
     """A mail's HTML without anything that does something by itself. Scripts are also off in the viewer, and the
     page's own rules stop the rest; but a page that sends you elsewhere after a moment needs no script at all."""
-    src = re.sub(r"<script\b.*?</script\s*>", " ", src, flags=re.S | re.I)
+    src = cut_blocks(src, ("script",))
     # an unfinished tag at the very end would swallow what comes after it
     bad = re.compile(r"<(meta|base|link|script|object|embed|iframe|frame|frameset|portal|applet)\b[^>]*(>|$)", re.I)
     for _ in range(5):
@@ -512,15 +565,15 @@ _WHITE = re.compile(r"background(-color)?\s*:\s*(white|#fff(fff)?|transparent|rg
 def plain_looking(src):
     """The HTML without its plain black-on-white colours when it has no others (a normal letter), else None.
     Such a message can follow the dark look; a designed newsletter can't."""
-    if re.search(r"<(img|table|font)\b[^>]*\b(bgcolor|background|color)\s*=|<img\b", src, re.I):
+    if re.search(r"<(img|table|font)\b[^<>]*\b(bgcolor|background|color)\s*=|<img\b", src, re.I):
         return None
     src = _WHITE.sub("", _BLACK.sub("", src))
     return None if re.search(r"(?<![-\w])(color|background(-color|-image)?)\s*[:=]|\bbgcolor\s*=", src, re.I) else src
 
 
-_QUOTE = re.compile(r"<(?:div|blockquote)\b[^>]*(?:class\s*=\s*[\"'][^\"']*\b(?:gmail_quote|moz-cite-prefix|yahoo_quoted|protonmail_quote)\b"
+_QUOTE = re.compile(r"<(?:div|blockquote)\b[^<>]*(?:class\s*=\s*[\"'][^\"']*\b(?:gmail_quote|moz-cite-prefix|yahoo_quoted|protonmail_quote)\b"
                     r"|id\s*=\s*[\"'](?:appendonsend|divRplyFwdMsg|mail-editor-reference-message-container)[\"']"
-                    r"|type\s*=\s*[\"']?cite\b)[^>]*>", re.I)
+                    r"|type\s*=\s*[\"']?cite\b)[^<>]*>", re.I)
 _OLDER = "Show the older messages"
 
 
@@ -566,10 +619,9 @@ def build_view_html(pm: ParsedMessage, dark: bool, allow_remote: bool, colours=N
             c = _PAPER                  # designed for a white page, so it sits on paper
         else:
             body = plain
-        uris = {k: f"data:{a.content_type};base64,{base64.b64encode(a.data).decode()}" for k, a in pm.pictures().items()}
-        if uris:
-            body = re.sub(r"cid:([^\"'\s)>]+)", lambda m: uris.get(unquote(m.group(1)).strip("<>"), m.group(0)), body,
-                          flags=re.I)
+        pictures = pm.pictures()
+        if pictures:
+            body = inline_pictures(body, pictures)
         if fold:
             body, css = _fold_quote(body, pm)
         # big photos fit; pictures in a table keep the size they were given (a table would squeeze them flat)
@@ -724,11 +776,7 @@ def build_message(account, to, cc, bcc, subject, body_text, attachments_paths,
 def cid_to_data(pm, html_src):
     """Turn a saved draft's inline pictures (cid:) back into data: pictures the editor can show."""
     uris = {a.content_id: a for a in pm.attachments if a.content_id and a.content_type.startswith("image/")}
-
-    def swap(m):
-        a = uris.get(unquote(m.group(1)).strip("<>"))
-        return f"data:{a.content_type};base64,{base64.b64encode(a.data).decode()}" if a else m.group(0)
-    return re.sub(r"cid:([^\"'\s)>]+)", swap, html_src or "", flags=re.I) if uris else html_src
+    return inline_pictures(html_src or "", uris) if uris else html_src
 
 
 _ID_RE = re.compile(r"<[^<>\s]+>")
@@ -760,8 +808,16 @@ _PROGRAMS = {"exe", "com", "scr", "pif", "bat", "cmd", "msi", "msp", "msix", "ap
              "psd1", "reg", "lnk", "url", "scf", "inf", "jar", "gadget", "application", "chm", "msc", "xll",
              "sh", "bash", "run", "bin", "appimage", "desktop", "command", "deb", "rpm", "apk", "py", "pyw",
              "pkg", "dmg", "elf", "csh", "ksh", "settingcontent-ms", "library-ms", "website", "iqy", "slk",
-             "flatpakref", "flatpakrepo", "ms-one-stub", "vhdm", "search-ms", "appref-ms", "diagcab", "mjs", "scpt"}
-_MACROS = {"docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppsm", "sldm", "ppam", "one", "svg"}
+             "flatpakref", "flatpakrepo", "ms-one-stub", "vhdm", "search-ms", "appref-ms", "diagcab", "mjs", "scpt",
+             # 2.1.0: more that Windows runs or installs with one click
+             "rdp", "theme", "themepack", "deskthemepack", "appinstaller", "searchconnector-ms", "mst", "sct", "ws",
+             "xbap", "pyz", "pyzw", "accde", "accdb", "accdr", "mdb", "mde", "ade", "adp", "mam", "maf", "mda",
+             "cer", "crt", "der", "p7b", "p7c", "pfx", "p12", "sst", "stl", "ins", "isp", "mof", "msh", "msh1",
+             "msh2", "mshxml", "msh1xml", "msh2xml", "ps1xml", "ps2", "ps2xml", "psc1", "psc2", "shb", "shs",
+             "vb", "vxd", "wiz", "xnk", "hlp", "grp", "plg", "cnt", "crx", "nsh", "partial", "printerexport"}
+_MACROS = {"docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppsm", "sldm", "ppam", "one", "svg",
+           # the older Office kinds can carry macros just the same
+           "doc", "dot", "xls", "xlt", "xla", "ppt", "pot", "pps", "ppa"}
 _PACKED = {"zip", "rar", "7z", "iso", "img", "vhd", "vhdx", "cab", "ace", "arj", "gz", "tgz", "xz", "bz2", "zst",
            "tar", "lzh", "uue", "xxe"}
 _PAGES = {"htm", "html", "shtml", "xhtml", "xht", "mht", "mhtml"}
@@ -780,7 +836,7 @@ RISK_TEXT = {
 
 def attachment_risk(filename, content_type=""):
     """"" (fine), "program", "macro", "packed", "page" or "disguised" for an attachment's name."""
-    name = (filename or "").strip().strip(".").lower()
+    name = (filename or "").strip(" .\t\r\n").lower()       # (Windows drops dots and spaces at the end: "a.exe. ." is a.exe)
     # right-to-left override and friends make "invoice[RLO]fdp.exe" look like "invoiceexe.pdf"
     if any(ch in name for ch in "‮‭‪‫⁦⁧⁨"):
         return "disguised"
@@ -803,6 +859,12 @@ def attachment_risk(filename, content_type=""):
     return ""
 
 
+def file_risk(filename, content_type=""):
+    """attachment_risk() of the name the sender gave and of the name the file is saved under: the worse one."""
+    risks = {attachment_risk(filename, content_type), attachment_risk(safe_name(filename), content_type)}
+    return next((r for r in ("disguised", "program", "macro", "page", "packed") if r in risks), "")
+
+
 def shown_name(name):
     """A file's name as the sender gave it, but without folders in front, and without the signs that make letters
     read backwards (holiday<turn>gpj.exe looks like holidayexe.jpg)."""
@@ -813,11 +875,15 @@ def shown_name(name):
 
 
 def safe_name(name, other="File"):
-    """A file name that's fine on every computer."""
+    """A file name that's fine on every computer. A long name is made shorter in the middle: its
+    ending (what kind of file it is) stays, and the cut can never make a new ending such as ".exe"."""
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f‪-‮⁦-⁩]+', "_", name or "").strip(" .")
     if len(name) > 120:
         stem, dot, ext = name.rpartition(".")
-        name = (stem[:110] + dot + ext) if dot and len(ext) < 9 else name[:120]
+        if dot and stem and len(ext) <= 16:
+            name = stem[:119 - len(ext)].rstrip(" .") + "." + ext
+        else:
+            name = name[:120].replace(".", "_").rstrip(" _") or other
     if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name, re.I):
         name = "_" + name
     return name or other
@@ -843,8 +909,15 @@ def plain_address(uri):
     return re.sub(r"^(https?://[^/?#]*)/+$", r"\1", u)
 
 
+_INVISIBLE = re.compile(r"(display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|max-height\s*:\s*0(px)?\s*(;|!|$)|"
+                        r"(?<![-\w])font-size\s*:\s*0*\.?0*(px|pt|em|rem|%)?\s*(;|!|$)|(?<![-\w])opacity\s*:\s*0*\.?0*\s*(;|!|$))", re.I)
+_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_BREAKS = frozenset("br p div td th tr li table h1 h2 h3 h4 h5 h6 img hr".split())
+
+
 def link_texts(html_src):
-    """{address: [the words shown for it, ...]} for every link in a mail's HTML, by plain_address()."""
+    """{address: [the words shown for it, ...]} for every link in a mail's HTML, by plain_address(). Only words that
+    can be seen: "https://www.mybank.co.za<span style=display:none>.trick.example</span>" shows the bank's address."""
     from html.parser import HTMLParser
     out = {}
 
@@ -852,6 +925,7 @@ def link_texts(html_src):
         def __init__(self):
             super().__init__(convert_charrefs=True)
             self.href, self.words = None, []
+            self.open, self.hiding, self.count = [], 0, {}      # the elements around this point (up to 400), how many hide it
 
         def done(self):
             if self.href:
@@ -864,14 +938,31 @@ def link_texts(html_src):
             if tag in ("a", "area"):
                 self.done()
                 self.href = next((v for k, v in attrs if k == "href"), "") or ""
+            elif tag in _BREAKS and self.href is not None:
+                self.words.append(" ")               # "shop.example<br>now" doesn't say "shop.examplenow"
+            if tag in _VOID or len(self.open) >= 400:
+                return
+            hide = any(k == "hidden" or k == "style" and v and _INVISIBLE.search(v) for k, v in attrs)
+            self.open.append((tag, hide))
+            self.hiding += hide
+            self.count[tag] = self.count.get(tag, 0) + 1
 
         def handle_data(self, data):
-            if self.href is not None:
+            if self.href is not None and not self.hiding:
                 self.words.append(data)
 
         def handle_endtag(self, tag):
             if tag == "a":
                 self.done()
+            if not self.count.get(tag):
+                return
+            for i in range(len(self.open) - 1, -1, -1):
+                if self.open[i][0] == tag:
+                    for t, h in self.open[i:]:
+                        self.hiding -= h
+                        self.count[t] -= 1
+                    del self.open[i:]
+                    break
     p = P()
     try:
         p.feed(html_src or "")

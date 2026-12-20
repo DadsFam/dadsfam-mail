@@ -9,7 +9,7 @@ import smtplib
 import socket
 import ssl
 
-from . import oauth
+from . import certpins, oauth
 from .errors import INSECURE, MailError, SmtpSettingsError, explain_refused, friendly, refusal_kind
 from .imapconn import get_secret, pin_check, ssl_context
 
@@ -66,8 +66,9 @@ def _hand_over(s, raw, size_known=None, progress=None):
         raise smtplib.SMTPDataError(code, resp)
 
 
-def _attempt(a, config, host, port, security, password, raw, recipients, test_only, timeout, progress=None):
-    """One attempt with one set of outgoing settings. Returns {refused address: (code, text)}."""
+def _attempt(a, config, host, port, security, password, raw, recipients, test_only, timeout, progress=None, fallback=False):
+    """One attempt with one set of outgoing settings. Returns {refused address: (code, text)}.
+    fallback: settings DadsFam Mail tries by itself, because the saved ones didn't work."""
     ctx = ssl_context(a)
     if security == "ssl":
         s = smtplib.SMTP_SSL(host, port, context=ctx, timeout=timeout)
@@ -83,6 +84,10 @@ def _attempt(a, config, host, port, security, password, raw, recipients, test_on
             s.ehlo()
         encrypted = isinstance(s.sock, ssl.SSLSocket)
         if encrypted:
+            if fallback and a.allow_untrusted and not test_only and not certpins.known(a.id, s.sock):
+                # with "Accept my server's certificate" on, a server tried by itself must show the very certificate
+                # you accepted before: anyone on the network could answer with one of their own
+                raise SmtpSettingsError(f"{host} port {port} has a certificate that wasn't accepted for this mailbox.")
             pin_check(a, host, port, s.sock)
         user = a.username or a.email
         if a.auth.startswith("oauth"):
@@ -213,7 +218,7 @@ def send(account, config, raw, recipients, password=None, test_only=False, progr
             continue
         try:
             refused = _attempt(a, config, host, port, sec, password, raw, recipients, test_only,
-                               60 if i == 0 else FALLBACK_TIMEOUT, progress)
+                               60 if i == 0 else FALLBACK_TIMEOUT, progress, fallback=i > 0)
         except Unsure as e:
             err = MailError("The connection broke at the very last moment, so DadsFam Mail can't tell whether "
                             "your message went out. Look in your Sent folder, or ask the person, before you "

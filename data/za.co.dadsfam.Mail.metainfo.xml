@@ -21,6 +21,11 @@
   <url type="homepage">https://github.com/DadsFam/dadsfam-mail</url>
   <url type="bugtracker">https://github.com/DadsFam/dadsfam-mail/issues</url>
   <releases>
+    <release version="2.1.0" date="2026-12-20">
+      <description>
+        <p>Steadier on Windows: the graphics card is tested before it is used, so it can't take the app down. Where fast drawing already worked, nothing changes. Safer attachments, links, pictures and sign-ins, and no more freezing on badly made mail.</p>
+      </description>
+    </release>
     <release version="2.0.0" date="2026-12-16">
       <description>
         <p>Built again from the ground up: a new look, a faster mail engine, an Outbox you can count on, Undo, reminders, sending later, conversations, and search in all your mail.</p>

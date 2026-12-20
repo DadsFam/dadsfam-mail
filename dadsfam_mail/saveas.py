@@ -166,7 +166,16 @@ class Saver:
         cfg, reader = self.app.config, getattr(self.win, "reader", None)
         if reader is not None and reader.key == key and reader.body.allow_remote:
             return True
-        return cfg.get("remote_images") == "always" or (pm.from_addr or "").lower() in (cfg.get("trusted_senders") or [])
+        if cfg.get("remote_images") == "always":
+            return True
+        if (pm.from_addr or "").lower() not in (cfg.get("trusted_senders") or []):
+            return False
+        try:                            # a trusted sender, unless the mail only pretends to come from them
+            from . import spam
+            sig = spam.header_signals(pm.msg, pm.from_name, pm.from_addr)
+            return not (sig.get("spoof") or sig.get("auth") == "fail")
+        except Exception:
+            return False
 
     @staticmethod
     def _own(path):

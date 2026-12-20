@@ -1,5 +1,5 @@
 Name:           dadsfam-mail
-Version:        2.0.0
+Version:        2.1.0
 Release:        1%{?dist}
 Summary:        All your mailboxes in one place
 License:        GPL-3.0-or-later
@@ -52,6 +52,20 @@ install -m 644 data/za.co.dadsfam.Mail.metainfo.xml %{buildroot}%{_metainfodir}/
 %{_metainfodir}/za.co.dadsfam.Mail.metainfo.xml
 
 %changelog
+* Sun Dec 20 2026 DadsFam - 2.1.0-1
+- Windows: the graphics card is tried in a small hidden test first and only used when the test went well; otherwise the
+  next way (OpenGL or Vulkan) or the safe way, remembered for each graphics card, driver and version; OpenGL first on AMD
+- Windows: a crash while the window is made is noticed too, and the next start draws another way
+- Windows: where fast drawing already worked (also in 2.0.0), that way is kept without the test, also after updates
+- A small crash log (crash.log in the settings folder) without mail text or addresses
+- Attachments: names ending in dots and spaces, long names and more kinds of programs can't hide a program
+- Links that hide part of their address are pointed out; faked trusted senders don't get their pictures shown
+- A picture's type can't add to the page any more; one picture asked for again and again can't fill the memory
+- Mail full of unfinished tags or odd style sheets no longer freezes the app
+- Sending: an unknown certificate on another port gets no password; shared rules only from the app itself
+- Looking up servers and DadsFam Shield: secure addresses only
+- Pictures on Linux are never fetched from the house network, also by names like fritz.box or localhost.
+
 * Wed Dec 16 2026 DadsFam - 2.0.0-1
 - New look: one main colour for the whole app (light, dark and high contrast), own icons, every button with its word
 - New mail engine: moving, deleting and marking happen at once and are kept until the server has them; new mail shows up

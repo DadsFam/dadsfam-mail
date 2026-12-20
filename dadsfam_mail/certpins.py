@@ -59,6 +59,13 @@ def check(account_id, host, port, sslsock):
         raise CertChanged(key)
 
 
+def known(account_id, sslsock):
+    """Is this exact certificate one that was accepted for this mailbox before (on any server or port)?"""
+    fp = fingerprint(sslsock)
+    with _lock:
+        return fp in (_load().get(account_id) or {}).values()
+
+
 def clear(account_id):
     with _lock:
         data = _load()

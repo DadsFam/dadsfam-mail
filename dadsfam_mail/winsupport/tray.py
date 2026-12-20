@@ -214,8 +214,9 @@ class TrayIcon:
                     self.main(lambda: self.on_balloon(token))
                 return 0
             if msg == WM_ENDSESSION and wparam:          # Windows is shutting down or signing out
-                from .. import drawing
+                from .. import crashlog, drawing
                 drawing.confirm_ok()                     # being closed by Windows is not a crash
+                crashlog.stop()
                 return 0
             if msg == self._taskbar_created:            # Explorer restarted: put the icon back
                 self._add()

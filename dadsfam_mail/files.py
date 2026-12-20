@@ -53,7 +53,7 @@ class FileCard(Gtk.Box):
         super().__init__()
         self.add_css_class("file-card")
         self.att = att
-        risk = mime.attachment_risk(att.filename, att.content_type)
+        risk = mime.file_risk(att.filename, att.content_type)
         name = text(att.filename, "strong", cut=True)
         name.set_max_width_chars(26)
         name.set_ellipsize(Pango.EllipsizeMode.MIDDLE)          # the end of the name says what kind of file it is
@@ -77,7 +77,7 @@ class FileCard(Gtk.Box):
 
 def ask_open(win, att, risk=None):
     if risk is None:
-        risk = mime.attachment_risk(att.filename, att.content_type)
+        risk = mime.file_risk(att.filename, att.content_type)
     if not risk:
         open_now(win, att)
     elif risk in ("program", "disguised"):
@@ -100,6 +100,9 @@ def temp_copy(name, data):
 
 
 def open_now(win, att):
+    if mime.file_risk(att.filename, att.content_type) in ("program", "disguised"):
+        toast(win, "DadsFam Mail won't open programs that come with mail.")      # (the last check, whatever came before)
+        return
     try:
         open_path(temp_copy(att.filename, att.data), win)
     except OSError as e:

@@ -65,10 +65,12 @@ Nothing about you or your mail is sent. You can switch the daily check off in Se
 
 - Passwords live in your system's keyring (GNOME Keyring, KDE Wallet or Windows Credential Manager), never in a file.
 - Gmail and Outlook use their official sign-in (OAuth with PKCE). You use your own Google or Microsoft sign-in app, so no shared key is built in.
-- Your mail goes straight between your computer and your mail provider. When you add a mailbox, only the part after the @ is looked up, in Mozilla's public list of mail servers.
+- Your mail goes straight between your computer and your mail provider. When you add a mailbox, DadsFam Mail finds its servers by itself: it asks your computer's own name lookup (DNS) who looks after mail for the part after the @, asks your mail provider's own setup page (which gets your address, the way Thunderbird does it), and looks the part after the @ up in Mozilla's public list of mail servers. All over secure connections.
 - Emails are shown with scripts off and pictures from the internet blocked until you allow them, so senders can't track when you read their mail.
 - Links that pretend to go somewhere else are flagged, and risky attachments get a warning before they open.
 - Settings and the local mail copy are readable only by you.
+- On Windows the graphics card is tried in a small hidden test before the window uses it, so a graphics driver that crashes can't take the app down. Where the app has already drawn fast without trouble, it keeps that way without the test. **Settings, Look** says what draws the window.
+- If the app ever closes unexpectedly, `crash.log` in the settings folder keeps the technical details. It never holds your mail or addresses, and it isn't sent anywhere.
 
 Found a security problem? See [SECURITY.md](SECURITY.md).
 
@@ -91,14 +93,17 @@ They need nothing from your own mail: the mail server is a pretend one, and the 
 and `gui_every.py` presses the buttons and menu lines by the words on them, and checks that each does what it says (parts `window`, `rows`, `reading`).
 
 ```
-python3 -m unittest tests.test_engine tests.test_mime tests.test_spam tests.test_config tests.test_writing tests.test_htmlview tests.test_single
+python3 -m unittest tests.test_engine tests.test_mime tests.test_spam tests.test_config tests.test_writing tests.test_htmlview tests.test_single tests.test_drawing tests.test_safety
 tests/run-gui.sh tests/gui_main.py
 tests/run-gui.sh tests/gui_hands.py
 tests/run-gui.sh tests/gui_shown.py bare
 tests/run-gui.sh tests/gui_every.py reading
 tests/wine/run.sh <installed Windows app> 240 tests/gui_windows.py
 tests/wine/twice.sh <installed Windows app>
+tests/wine/drawing.sh <installed Windows app>
 ```
+
+`tests/wine/drawing.sh` makes the graphics card test crash, hang or say it worked, and ends the app hard the way a graphics driver would: whatever happens, the main window has to open. It also checks that where 2.0.0 drew fast without a crash, 2.1.0 keeps 2.0.0's way without a test.
 
 ## Licence
 

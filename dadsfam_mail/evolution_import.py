@@ -155,6 +155,8 @@ def read_signature(data_dir, uid, sources):
     """(text, note). Never runs a signature script."""
     if not uid or uid == "none":
         return "", ""
+    if "/" in uid or "\\" in uid or "\x00" in uid or not uid.strip("."):
+        return "", ""               # (a name that points outside Evolution's signatures folder)
     src = sources.get(uid) or {}
     sig = src.get("Mail Signature")
     if sig is None:

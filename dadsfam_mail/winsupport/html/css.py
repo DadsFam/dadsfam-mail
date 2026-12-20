@@ -473,6 +473,7 @@ _GROUP = r"""\((?:[^()"']++|"[^"]*+"|'[^']*+'|\([^()]*+\))*+\)"""               
 _SPLIT = re.compile(r"""(?:[^;"'(]++|"[^"]*+"|'[^']*+'|""" + _GROUP + r"""|["'(])++""")
 _WORDS = re.compile(r"""(?:[^\s()"',/]++|""" + _GROUP + r"""|"[^"]*+"|'[^']*+')++|[,/]""")
 _COMMENT = re.compile(r"/\*.*?(?:\*/|$)", re.S)
+_NOT_SPACE = re.compile(r"\S")
 _BORDER_STYLES = {"none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"}
 _BORDER_WIDTHS = {"thin": 1.0, "medium": 3.0, "thick": 5.0}
 _DISPLAY = {"block": "block", "inline": "inline", "inline-block": "inline-block", "inline-table": "inline-table",
@@ -1343,15 +1344,18 @@ class Sheets:
         self._block(src, 0, len(src), media, depth)
 
     def _block(self, src, pos, end, media, depth):
+        brace = -1
         while pos < end and len(self.rules) < MAX_RULES:
-            brace = src.find("{", pos, end)
-            if brace < 0:
-                return
+            if brace < pos:                              # (kept while it lies ahead: a sheet full of "@a;" took minutes)
+                brace = src.find("{", pos, end)
+                if brace < 0:
+                    return
             semi = src.find(";", pos, brace)
-            head = src[pos:brace].strip()
-            if semi >= 0 and head.startswith("@"):       # @import url(x);
+            first = _NOT_SPACE.search(src, pos, brace)
+            if semi >= 0 and first is not None and src[first.start()] == "@":       # @import url(x);
                 pos = semi + 1
                 continue
+            head = src[pos:brace].strip()
             close = self._close(src, brace, end)
             if head.startswith("@"):
                 m = _AT.match(head)
@@ -1743,6 +1747,7 @@ class Cascade:
         self.steps = 0
         self.zero_margin = zero_margin
         self.until = time.monotonic() + seconds
+        self.var_left = [10000]         # var() put in place in the elements' own styles, for the whole page
         self.tired = False              # too much work: from here on only what the elements say themselves
 
     def run(self):
@@ -1896,7 +1901,9 @@ class Cascade:
                 else:
                     want[a] = v
         if css:
-            own = declarations(css if "var(" not in css else fill(css, self.own))
+            if "var(" in css and not self.tired and self.var_left[0] > 0:
+                css = fill(css, self.own, left=self.var_left)
+            own = declarations(css)
             for a, v, imp in own:
                 if not imp:
                     want[a] = v

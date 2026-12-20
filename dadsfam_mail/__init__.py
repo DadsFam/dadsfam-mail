@@ -3,7 +3,7 @@ import sys
 
 APP_ID = "za.co.dadsfam.Mail"
 APP_NAME = "DadsFam Mail"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 WINDOWS = sys.platform == "win32"
 # where passwords are kept, in the words people see
 SECRET_STORE = "Windows Credential Manager" if WINDOWS else "keyring"

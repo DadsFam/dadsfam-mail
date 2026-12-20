@@ -1,6 +1,8 @@
 """Known mail providers and server auto-detection for other domains."""
 import socket
 import ssl
+import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -89,10 +91,24 @@ class ServerGuess:
     username_is_email: bool = True
 
 
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """A redirect may only go to another https address: plain http could be anybody's answer."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise urllib.error.URLError("redirect away from https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_HttpsOnly)
+
+
 def _fetch_xml(url, timeout=6):
+    if not url.lower().startswith("https://"):
+        return None
     req = urllib.request.Request(url, headers={"User-Agent": "DadsFamMail/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        if r.status != 200:
+    with _opener.open(req, timeout=timeout) as r:
+        if r.status != 200 or not r.geturl().lower().startswith("https://"):
             return None
         data = r.read(200_000)
     return ET.fromstring(data)
@@ -154,7 +170,7 @@ def detect(email):
     if p and p.imap:
         return ServerGuess(p.imap, p.smtp, p.key)
     domain = email.rsplit("@", 1)[-1].lower()
-    urls = [f"https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={email}",
+    urls = [f"https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={urllib.parse.quote(email, safe='@')}",
             f"https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml",
             f"https://autoconfig.thunderbird.net/v1.1/{domain}"]
     for url in urls:

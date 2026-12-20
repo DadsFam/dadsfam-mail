@@ -1,6 +1,6 @@
 # Maintainer: DadsFam
 pkgname=dadsfam-mail
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="All your mailboxes in one place: a fast, private email app"
 arch=('any')
@@ -13,7 +13,7 @@ optdepends=('gnome-keyring: keeps your mailbox passwords safe on XFCE and other 
             'hunspell-en_us: English spell check (US spelling)')
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver.tar.gz")
 install=$pkgname.install
-sha256sums=('fab403def74c861faef8385c304a5387df27a6d9118fe37e087122f57fbfe2d7')
+sha256sums=('fd3b1a32f2f4f317d6d030113b05e44bd91de665946f85f2c12676b6b5d85400')
 
 package() {
   cd "$pkgname-$pkgver"

@@ -155,9 +155,13 @@ def _web(uri):
 
 def open_uri(uri, parent=None):
     """Open a web address in the computer's browser. Never shows a raw system error: if nothing
-    opens it, the address is shown with a Copy button."""
+    opens it, the address is shown with a Copy button. Only web and mail addresses: any other kind
+    (a file, a program's own kind of link) is never opened from here."""
     import sys
-    if sys.platform == "win32" and _web(uri):
+    if not _web(uri):
+        print("open: only web and mail addresses are opened")
+        return
+    if sys.platform == "win32":
         # only web and mail links go to Windows, so a link in a mail can never start a program
         _windows_open(uri, parent, False)
         return

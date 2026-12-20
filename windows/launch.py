@@ -85,7 +85,28 @@ def _runs_already(args):
         return False                        # never a reason not to start
 
 
+def _drawing_probe(way):
+    """--drawing-probe <way>: a copy of its own that draws a hidden test window one way, so that a
+    graphics driver that crashes takes only this copy down (see dadsfam_mail/drawing.py)."""
+    try:
+        import ctypes
+        # no "DadsFam Mail stopped working" box when the driver crashes it: the app sees it by itself
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x8000)
+    except Exception:
+        pass
+    _setup_env()
+    if APP not in sys.path:
+        sys.path.insert(0, APP)
+    from dadsfam_mail import drawprobe
+    return drawprobe.main(way)
+
+
 def main():
+    if sys.argv[1:2] == ["--drawing-probe"]:
+        return _drawing_probe(sys.argv[2] if len(sys.argv) > 2 else "")
+    if any(a.lower().startswith("mailto:") for a in sys.argv[1:]):
+        # an email link carries no switches: a link with a quote mark in it could try to slip some in
+        sys.argv[1:] = [a for a in sys.argv[1:] if a.lower().startswith("mailto:")]
     _log()
     _setup_env()
     if APP not in sys.path:
@@ -93,7 +114,7 @@ def main():
     import time
     args = sys.argv[1:]                     # (loading the app takes --safe-drawing out of sys.argv)
     print(f"--- start {time.strftime('%Y-%m-%d %H:%M:%S')} args={args}", flush=True)
-    if "--wipe-secrets" in args:
+    if args == ["--wipe-secrets"]:
         # used by the uninstaller when you choose to remove your saved passwords too
         from dadsfam_mail.winsupport import credman
         n = credman.wipe_all()
@@ -104,6 +125,10 @@ def main():
     try:
         if _runs_already(args):
             return 0
+        # this copy opens the window: if the graphics card hasn't been tested with this version,
+        # driver and GTK yet, test it now, before GTK loads (it never stops the app from starting)
+        from dadsfam_mail import drawing
+        drawing.settle(args)
         from dadsfam_mail.app import main as app_main
         return app_main()
     except Exception:

@@ -44,6 +44,8 @@ class MailApp(Adw.Application):
     # ------------------------------------------------------------ starting
     def do_startup(self):
         Adw.Application.do_startup(self)
+        from . import crashlog
+        crashlog.start(drawing.summary())
         GLib.set_application_name(APP_NAME)
         display = Gdk.Display.get_default()
         Gtk.IconTheme.get_for_display(display).add_search_path(str(RESOURCE_DIR / "icons"))
@@ -135,6 +137,8 @@ class MailApp(Adw.Application):
         return 0
 
     def do_activate(self):
+        # before the window is made: a graphics driver that crashes while GTK sets the window up leaves the mark too
+        drawing.begin_trial()
         self.window.get().present()
         if self._held:
             self.release()
@@ -149,12 +153,17 @@ class MailApp(Adw.Application):
 
         def check(*_):
             used = drawing.in_use(win)
-            print("drawing:", drawing.state["mode"], drawing.state["reason"] or "-", "| in use:", used)
+            print("drawing:", drawing.state["mode"], drawing.state.get("option") or "-", drawing.state["reason"] or "-",
+                  "| in use:", used)
             if drawing.state.get("just_failed"):
-                drawing.state["just_failed"] = False
-                GLib.timeout_add_seconds(2, lambda: (win.toast(
-                    "DadsFam Mail closed unexpectedly last time, so it now draws the safe way. You can switch that back "
-                    "under Settings, Look.", timeout=12), False)[1])
+                drawing.state["just_failed"] = ""
+                if drawing.state["mode"] == "fast":
+                    words = (f"DadsFam Mail closed unexpectedly last time, so it now draws another way "
+                             f"({drawing.NAMES.get(drawing.state.get('option'), '')}).")
+                else:
+                    words = ("DadsFam Mail closed unexpectedly last time, so it now draws the safe way. You can switch that back "
+                             "under Settings, Look.")
+                GLib.timeout_add_seconds(2, lambda: (win.toast(words, timeout=12), False)[1])
             if WINDOWS:
                 # software drawing gets the lighter look; graphics-card drawing gets windows with
                 # no see-through edge, which GTK on Windows paints black (see fast-win.css)
@@ -176,9 +185,10 @@ class MailApp(Adw.Application):
 
     def do_shutdown(self):
         drawing.confirm_ok()        # a clean exit is not a crash
-        from . import slowlog
+        from . import crashlog, slowlog
         slowlog.stop()
         Adw.Application.do_shutdown(self)
+        crashlog.stop()
 
     # ------------------------------------------------------------ a new version installed while running
     @staticmethod

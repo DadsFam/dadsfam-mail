@@ -124,6 +124,7 @@ class Reader(Gtk.Box):
         self._wait = 0
         self._invite = None
         self._no_pictures_note = set()
+        self.doubt = False              # the sender checks say this mail's From may be fake
 
         self.bar = self._toolbar()
         self.append(self.bar)
@@ -441,8 +442,7 @@ class Reader(Gtk.Box):
         self._sender_check(pm)
         self._fill_notes()
         self._fill_files()
-        allow = self.app.config.get("remote_images") == "always" or \
-            pm.from_addr.lower() in (self.app.config.get("trusted_senders") or [])
+        allow = self.app.config.get("remote_images") == "always" or self._trusted(pm)
         self.body.show_message(pm, allow and self.owner.special(key) != "junk")
         self.space.set_visible_child_name("body")
         self.refresh_buttons()
@@ -536,6 +536,10 @@ class Reader(Gtk.Box):
         self.b_delete.set_tooltip_text("Delete it for good" if special == "trash" else "Move it to Trash (Delete)")
 
     # ------------------------------------------------------------ is it really from them?
+    def _trusted(self, pm):
+        """A sender whose pictures always show, unless this mail only pretends to come from them."""
+        return (pm.from_addr or "").lower() in (self.app.config.get("trusted_senders") or []) and not self.doubt
+
     def _sender_check(self, pm):
         from . import spam
         try:
@@ -543,6 +547,8 @@ class Reader(Gtk.Box):
         except Exception as e:
             print("sender check:", e)
             sig = {}
+        # (anybody can write a trusted sender's address on a mail: when the checks say it's fake, it isn't trusted)
+        self.doubt = bool(sig.get("spoof")) or sig.get("auth") == "fail"
         b, dom = self.badge, (pm.from_addr or "").rpartition("@")[2]
         if sig.get("spoof"):
             look = ("bad", "shield-alert", "Be careful", sig["spoof"])
@@ -594,8 +600,7 @@ class Reader(Gtk.Box):
             self._invitation(pm)
         self.stop_button.set_visible(not flagged and not junk and bool(pm.unsubscribe()))
         if pm.html and mime.has_remote_content(pm.html) and not (
-                self.app.config.get("remote_images") == "always" or
-                pm.from_addr.lower() in (self.app.config.get("trusted_senders") or [])):
+                self.app.config.get("remote_images") == "always" or self._trusted(pm)):
             self._pictures_note(junk)
         self.notes.set_visible(self.notes.get_first_child() is not None)
 

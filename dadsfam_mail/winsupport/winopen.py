@@ -268,6 +268,9 @@ def plan(sys_, target):
             steps.append(("your default program", sys_.assoc_command(k, True)))
         browser_key = "https"
     else:
+        from ..mime import attachment_risk
+        if attachment_risk(os.path.basename(target)) in ("program", "disguised"):
+            return []                   # never started by hand: only Windows' own open, with its own checks
         ext = os.path.splitext(low)[1]
         if ext:
             steps.append(("your default program", _prog_command(sys_, sys_.reg("HKEY_CURRENT_USER", FILE_CHOICE.format(ext), "ProgId"))))

@@ -47,10 +47,13 @@ class _HomeGuard:
     """Pictures come from the internet, never from something in the house: a message mustn't be able to press a
     button on your router. These are the web engine's own blocking rules, kept ready-made in the cache folder."""
     NAME = "home-2"
-    WHERE = [r"localhost[:/]", r"[^/.]+[:/]", r"127\.", r"0\.", r"10\.", r"192\.168\.", r"169\.254\.", r"172\.1[6-9]\.", r"172\.2[0-9]\.",
-             r"172\.3[01]\.", r"100\.6[4-9]\.", r"100\.[7-9][0-9]\.", r"100\.1[01][0-9]\.", r"100\.12[0-7]\.", r"\[",
-             r"[^/]*\.local[:/]", r"[^/]*\.localhost[:/]", r"[^/]*\.lan[:/]", r"[^/]*\.home[:/]", r"[^/]*\.internal[:/]",
-             r"[^/]*\.home\.arpa[:/]"]
+    # (a name may end in a dot, "localhost." is localhost too; the engine's rules have no "or", so one rule a name)
+    WHERE = [r"localhost[0-9]*\.?[:/]", r"[^/.]+\.?[:/]", r"127\.", r"0\.", r"10\.", r"192\.168\.", r"169\.254\.", r"172\.1[6-9]\.",
+             r"172\.2[0-9]\.", r"172\.3[01]\.", r"100\.6[4-9]\.", r"100\.[7-9][0-9]\.", r"100\.1[01][0-9]\.", r"100\.12[0-7]\.", r"\[",
+             r"[^/]*\.local\.?[:/]", r"[^/]*\.localhost\.?[:/]", r"[^/]*\.localdomain[0-9]*\.?[:/]", r"[^/]*\.lan\.?[:/]",
+             r"[^/]*\.home\.?[:/]", r"[^/]*\.internal\.?[:/]", r"[^/]*\.home\.arpa\.?[:/]", r"[^/]*\.box\.?[:/]", r"[^/]*\.ip\.?[:/]",
+             r"([^/]*\.)?routerlogin\.net\.?[:/]", r"([^/]*\.)?routerlogin\.com\.?[:/]", r"([^/]*\.)?tplinkwifi\.net\.?[:/]",
+             r"([^/]*\.)?tplinklogin\.net\.?[:/]", r"([^/]*\.)?mywifiext\.net\.?[:/]"]
 
     def __init__(self):
         self.manager = WebKit.UserContentManager()

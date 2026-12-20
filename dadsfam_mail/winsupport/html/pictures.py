@@ -98,12 +98,30 @@ def measure(data):
                 i += 2 + size
             return None
         if d[:4] in (b"II*\0", b"MM\0*"):
-            return "tiff", 0, 0, 1
+            return ("tiff",) + _tiff_size(d) + (1,)
         if d[:4] == b"\0\0\1\0":
+            # an icon can hold a PNG of any size: its own header says how big it really is
+            at = struct.unpack("<I", d[18:22])[0]
+            if d[at:at + 8] == b"\x89PNG\r\n\x1a\n":
+                w, h = struct.unpack(">II", d[at + 16:at + 24])
+                return "ico", w, h, 1
             return "ico", d[6] or 256, d[7] or 256, 1
     except (struct.error, IndexError):
         pass
     return None
+
+
+def _tiff_size(d):
+    """(width, height) from a TIFF's first page, or (0, 0) when it doesn't say (then it isn't drawn)."""
+    e = "<" if d[:2] == b"II" else ">"
+    at = struct.unpack(e + "I", d[4:8])[0]
+    n = struct.unpack(e + "H", d[at:at + 2])[0]
+    size = {}
+    for k in range(min(n, 512)):
+        tag, kind, _count, value = struct.unpack(e + "HHI4s", d[at + 2 + 12 * k:at + 14 + 12 * k])
+        if tag in (0x100, 0x101):
+            size[tag] = struct.unpack(e + "H", value[:2])[0] if kind == 3 else struct.unpack(e + "I", value)[0]
+    return size.get(0x100, 0), size.get(0x101, 0)
 
 
 def _turned(t):
@@ -143,7 +161,7 @@ def decode(pic, data, paper=False, budget=None):
     if info is None or len(data) > MAX_BYTES * 2:
         return False
     kind, w, h, turned = info
-    if kind != "tiff" and not (0 < w <= 30000 and 0 < h <= 30000):
+    if not (0 < w <= 30000 and 0 < h <= 30000):
         return False
     pixels = w * h
     if pixels > MAX_PIXELS and kind != "jpeg" or pixels > 4 * MAX_PIXELS:
@@ -223,7 +241,7 @@ def _at_home(address):
     return any(ip in n for n in _HOME if n.version == ip.version)
 
 
-class _Outside:
+class _Http(http.client.HTTPConnection):
     """A connection that looks where it really ended up: anybody can give their router a name on the internet."""
 
     def connect(self):
@@ -233,12 +251,9 @@ class _Outside:
             raise OSError("that is not on the internet")
 
 
-class _Http(_Outside, http.client.HTTPConnection):
-    pass
-
-
-class _Https(_Outside, http.client.HTTPSConnection):
-    pass
+class _Https(http.client.HTTPSConnection, _Http):
+    """The same with encryption, which starts only once it is known where the connection went
+    (HTTPSConnection.connect makes the plain connection through _Http.connect, then encrypts it)."""
 
 
 class _HttpHandler(urllib.request.HTTPHandler):

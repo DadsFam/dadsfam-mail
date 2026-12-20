@@ -5,8 +5,20 @@ from . import APP_NAME, VERSION, WINDOWS
 from .logo import AnimatedLogo
 from .widgets import box, icon, text, tool
 
-# (picture, title, words, "" | "windows" | "linux")
+# (picture, title, words, "" | "windows" | "linux"); no picture: a heading
 NEWS = (
+    ("screen", "Steady on every graphics card",
+     "DadsFam Mail now tries the graphics card in a small hidden test first, and only uses it when the test went well. If it "
+     "doesn't work on your computer, the app draws another way by itself and keeps working. Where fast drawing already worked, "
+     "nothing changes. Settings, Look shows what draws the window.", "windows"),
+    ("paperclip", "Safer attachments",
+     "A file that is really a program never opens with one click, however its name is dressed up.", ""),
+    ("shield-check", "Safer links, pictures and sign-ins",
+     "Links that hide part of their address are pointed out, and a trusted sender's pictures don't show when the mail only pretends "
+     "to come from them. Your password never goes to a mail server DadsFam Mail hasn't seen before.", ""),
+    ("gauge", "No more freezing",
+     "Some badly made or tricky emails could make the app freeze for minutes. Now they open at once.", ""),
+    (None, "New in 2.0.0", "", ""),
     ("palette", "A whole new look",
      "Calm, roomy and clear, with its own pictures, and with words on the buttons. Pick your main colour under Settings, Look, "
      "and the whole app follows it, in light and in dark.", ""),
@@ -43,12 +55,16 @@ NEWS = (
 def show_whats_new(window):
     dlg = Adw.Dialog(title="What's new", content_width=600, content_height=720, width_request=340, height_request=360)
     top = box(AnimatedLogo(size=74, float_px=3, glow=False),
-              box(text(f"{APP_NAME} {VERSION}", "huge-title", wrap=True), text("Built again from the ground up.", wrap=True), vertical=True, gap=3, valign=Gtk.Align.CENTER, hexpand=True),
+              box(text(f"{APP_NAME} {VERSION}", "huge-title", wrap=True), text("Steadier and safer.", wrap=True), vertical=True, gap=3, valign=Gtk.Align.CENTER, hexpand=True),
               gap=18, css="whats-new-art")
     col = box(top, vertical=True, gap=18, margin_start=20, margin_end=20, margin_top=2, margin_bottom=20)
     here = "windows" if WINDOWS else "linux"
     for picture, title, words, where in NEWS:
-        if where in ("", here):
+        if picture is None:
+            heading = text(title, "heading")
+            heading.set_margin_top(8)
+            col.append(heading)
+        elif where in ("", here):
             tile = box(icon(picture, 20), css="nav-tile", valign=Gtk.Align.START, halign=Gtk.Align.CENTER, hexpand=False)
             tile.set_size_request(40, 40)
             tile.get_first_child().set_hexpand(True)

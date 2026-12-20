@@ -150,7 +150,7 @@ class _Cleaner(HTMLParser):
 
 def sanitize(src, pictures="all", links=False):
     p = _Cleaner(pictures, links)
-    m = re.search(r"<body\b[^>]*>", src or "", re.I)
+    m = re.search(r"<body\b[^<>]*>", src or "", re.I)
     p.feed((src or "")[m.end():] if m else (src or ""))
     p.close()
     return p.result()
@@ -290,7 +290,7 @@ def html_to_plain(body, own=False):
 def signature_words(html, words=""):
     """What a signature says, on one line, for a list of settings. A logo counts too."""
     if html:
-        words = html_to_plain(re.sub(r"<img\b[^>]*>", " ", html, flags=re.I))
+        words = html_to_plain(re.sub(r"<img\b[^<>]*>", " ", html, flags=re.I))
         if not words.strip() and re.search(r"<img\b", html, re.I):
             return "A picture"
     return " ".join((words or "").split())

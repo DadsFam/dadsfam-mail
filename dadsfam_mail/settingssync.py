@@ -173,6 +173,10 @@ def parse_payload(raw):
         return None
     if str(m.get(HEADER) or "").strip() != str(FORMAT):
         return None
+    if m.get_all("Received"):
+        # DadsFam Mail puts this message in the folder itself; a mail server stamps every message it
+        # delivers. So one with a stamp was mailed in by somebody, maybe a stranger: never trust it.
+        return None
     data = None
     for part in m.walk():
         if part.get_content_type() == "application/json":

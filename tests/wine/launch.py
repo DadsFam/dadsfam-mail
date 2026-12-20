@@ -9,7 +9,7 @@ import sys
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-if not os.environ.get("TRY_SCRIPT"):
+if not os.environ.get("TRY_SCRIPT") or sys.argv[1:2] == ["--drawing-probe"]:      # (the app's drawing test is the app's own)
     runpy.run_path(os.path.join(HERE, "launch_real.py"), run_name="__main__")       # (ends with sys.exit)
 out = open(os.environ["TRY_LOG"], "a", encoding="utf-8", buffering=1, errors="replace")
 sys.stdout = sys.stderr = out

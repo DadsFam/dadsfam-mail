@@ -26,6 +26,13 @@ from . import keyring
 
 KEYRING_KIND = "shield"
 ABILITY_ROOT = "/wp-json/wp-abilities/v1/abilities/"
+# A check that only reads (analyze-message, shield-link) is one plain GET with its input in the web address:
+# WordPress reads a read-only ability's input only from there (its run endpoint takes those with GET and never
+# looks at a body). https encrypts the whole address on the way (ShieldClient insists on https), and the words are
+# base64 because web hosts' filters answer spam words with "406 Not Acceptable".
+ADDRESS_ROOM = 7000         # Apache and nginx refuse a request line over about 8 KB
+TEXT_BYTES = 4500           # at most this much of a mail's text goes along (UTF-8)
+SUBJECT_BYTES = 740         # base64 makes this at most 988 characters: the plugin takes up to 1000
 
 # Brands scammers pretend to be. A display name with one of these, sent from a domain
 # that isn't theirs, is a classic phishing sign.
@@ -306,6 +313,14 @@ def read_shield(result):
 
 
 # ---------------------------------------------------------------- your website
+def _utf8_cut(text, room):
+    """`text` as UTF-8, at most `room` bytes, cut between two characters."""
+    data = (text or "").encode("utf-8", "replace")
+    if len(data) <= room:
+        return data
+    return data[:max(room, 0)].decode("utf-8", "ignore").encode("utf-8")
+
+
 class ShieldError(Exception):
     pass
 
@@ -321,8 +336,12 @@ class ShieldClient:
         return self.site + ABILITY_ROOT + ability + "/run"
 
     def _open(self, req):
+        if not self.site.startswith("https://") and not ALLOW_HTTP:
+            raise ShieldError("Your website must use https:// (a safe connection), so the password can't be read on the way. "
+                              "Connect again with the https:// address.")
         tok = base64.b64encode(f"{self.user}:{self.password.replace(' ', '')}".encode()).decode()
-        req.add_header("Authorization", "Basic " + tok)
+        # (not sent along when the website redirects somewhere else)
+        req.add_unredirected_header("Authorization", "Basic " + tok)
         req.add_header("Accept", "application/json")
         req.add_header("User-Agent", "DadsFamMail/" + __import__("dadsfam_mail").VERSION)
         try:
@@ -360,22 +379,13 @@ class ShieldClient:
             return "Your web host blocked the check (HTTP 406)."
         return msg or f"Your website answered with an error ({status})."
 
+    def _address(self, ability, inp=None):
+        q = urllib.parse.urlencode({f"input[{k}]": (int(v) if isinstance(v, bool) else v) for k, v in (inp or {}).items()})
+        return self._url(ability) + ("?" + q if q else "")
+
     def run_read(self, ability, inp=None):
-        """Read-only abilities run with GET. Long input goes in a JSON body with a method override."""
-        inp = inp or {}
-        body = json.dumps({"input": inp}).encode()
-        req = urllib.request.Request(self._url(ability), data=body, method="POST")
-        req.add_header("Content-Type", "application/json")
-        req.add_header("X-HTTP-Method-Override", "GET")
-        try:
-            return self._open(req)
-        except ShieldError as first:
-            text = str(first)
-            if "said no" in text or "didn't accept" in text or "Couldn't reach" in text:
-                raise
-        q = urllib.parse.urlencode({f"input[{k}]": (int(v) if isinstance(v, bool) else v)
-                                    for k, v in inp.items()})
-        return self._open(urllib.request.Request(self._url(ability) + ("?" + q if q else ""), method="GET"))
+        """A check that only reads: one plain GET, with the input in the web address (see ADDRESS_ROOM)."""
+        return self._open(urllib.request.Request(self._address(ability, inp), method="GET"))
 
     def run_write(self, ability, inp):
         req = urllib.request.Request(self._url(ability), data=json.dumps({"input": inp}).encode(), method="POST")
@@ -386,13 +396,28 @@ class ShieldClient:
         return self.run_read("dadsfam-antispam/shield-link")
 
     def analyze(self, text, subject="", email="", name=""):
-        inp = {"message_base64": base64.b64encode((text or " ")[:3000].encode()).decode(),
-               "subject_base64": base64.b64encode((subject or "")[:300].encode()).decode()}
+        ability = "dadsfam-antispam/analyze-message"
+        inp = {"message_base64": "", "subject_base64": base64.b64encode(_utf8_cut(subject, SUBJECT_BYTES)).decode()}
         if email:
-            inp["email"] = email
+            inp["email"] = email[:254]
         if name:
             inp["name"] = name[:120]
-        return self.run_read("dadsfam-antispam/analyze-message", inp)
+
+        def address(room):
+            inp["message_base64"] = base64.b64encode(_utf8_cut(text, room) or b" ").decode()
+            return self._address(ability, inp)
+        low, high = 0, TEXT_BYTES
+        if len(address(high)) >= ADDRESS_ROOM:
+            # the most of the text that fits in the address (base64 makes 4 letters of 3 bytes, and in an address
+            # + and / take 3 characters each, so how much fits depends on the text)
+            while low < high:
+                mid = (low + high + 1) // 2
+                if len(address(mid)) < ADDRESS_ROOM:
+                    low = mid
+                else:
+                    high = mid - 1
+            address(low)
+        return self.run_read(ability, inp)
 
     def teach(self, text, kind, email=""):
         inp = {"message_base64": base64.b64encode((text or " ")[:4000].encode()).decode(), "kind": kind}

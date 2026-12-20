@@ -643,13 +643,14 @@ def fill_look(p):
     def draw(v):
         cfg.set("renderer", v)
         if v == "auto":
-            drawing.set_choice_fast()
+            drawing.set_choice_fast()      # (on Windows the graphics card is tested again at the next start)
         p.dialog.toast(f"Close {APP_NAME} fully and open it again to use this", timeout=6)
     win = app.window.window
     used = drawing.in_use(win) if win is not None and win.get_realized() else ""
     words = "Choose Safe when the window flickers or stays black."
-    if WINDOWS and drawing.fast_failed() and cfg.get("renderer") != "software":
-        words = "Fast drawing didn't work on this computer, so Safe is used."
+    why = drawing.words() if cfg.get("renderer") != "software" else ""
+    if why:
+        words = why
     p.pick("Drawing", words + (f" Now: {used}." if used else ""), None, labels, now=now, run=draw, also="renderer graphics gpu flicker black")
     p.buttons(button("undo", "Put the look back to normal", lambda: _normal_look(p), css=("flat",)))
 
